@@ -219,8 +219,6 @@ const KILL_CAM_FOV = 55;
 // Set while the death screen holds the camera where you fell, turned toward whoever got you
 let killCam = null; // { pos, look, targetId }
 
-const METEOR_BURST_SCALE = 2.4;
-
 // A hit knocks the view briefly: mostly a roll, which leaves the crosshair on target, plus a slight nod.
 // It only tilts the picture; cameraYaw/cameraPitch, and so where spells go, never move.
 const KICK_ROLL = THREE.MathUtils.degToRad(3);
@@ -229,6 +227,14 @@ const KICK_FULL_DAMAGE = 36; // the heaviest wand hit gives the full kick
 const KICK_ATTACK = 45;      // 1/s; the view snaps over...
 const KICK_RECOVER = 9;      // ...and eases back in about a third of a second
 const viewKick = { roll: 0, nod: 0, targetRoll: 0, targetNod: 0 };
+
+// Ultimates rattle the camera and tint the screen for anyone nearby, fading out over this distance
+const ULT_FEEL_RANGE = 34;
+const SHAKE_ANGLE = THREE.MathUtils.degToRad(2.2);
+const SHAKE_FADE = 1.7;      // shake strength lost per second
+let viewShake = 0;           // 0..1
+let ultPunch = 0;            // 1 as you cast your own ultimate, easing to 0: widens the view, raises the wand
+const ULT_PUNCH_FOV = 13;
 const _knockbackVel = new THREE.Vector3();
 const _stepDelta = new THREE.Vector3();
 const _wandBasePos = new THREE.Vector3(0.3, -0.34, -0.64);
@@ -2033,7 +2039,15 @@ function kickView(damage, attackerId) {
   viewKick.targetNod = clamp(viewKick.targetNod + front * strength * KICK_NOD, -KICK_NOD * 1.2, KICK_NOD * 1.2);
 }
 
+/** 1 right on top of an ultimate, down to 0 at ULT_FEEL_RANGE; 0 when you're not in the match. */
+function ultCloseness(at) {
+  if (!controls.isLocked) return 0;
+  const p = localPlayer.position;
+  return Math.max(0, 1 - Math.hypot(at.x - p.x, at.y - p.y, at.z - p.z) / ULT_FEEL_RANGE);
+}
+
 function resetViewKick() {
+  viewShake = ultPunch = 0;
   viewKick.roll = viewKick.nod = viewKick.targetRoll = viewKick.targetNod = 0;
 }
 
@@ -2047,6 +2061,16 @@ function applyViewKick(delta) {
   // The scope magnifies everything, so a nod there is toned down to match
   camera.rotateX(viewKick.nod * (1 - 0.7 * aimBlend));
   camera.rotateZ(viewKick.roll);
+
+  if (viewShake > 0) {
+    const t = clock.elapsedTime;
+    const amount = SHAKE_ANGLE * viewShake * viewShake * (1 - 0.7 * aimBlend);
+    camera.rotateX(amount * 0.6 * Math.sin(t * 61));
+    camera.rotateY(amount * 0.6 * Math.sin(t * 53 + 1.3));
+    camera.rotateZ(amount * Math.sin(t * 47 + 2.1));
+    viewShake = Math.max(0, viewShake - SHAKE_FADE * delta);
+  }
+  ultPunch = ultPunch < 0.005 ? 0 : ultPunch * Math.exp(-5 * delta);
 }
 
 function refreshUltUi() {
@@ -2218,7 +2242,15 @@ function init() {
     });
   }
   fireballs = new FireballManager(scene);
-  ultFx = new UltimateFx(scene, stoneMat);
+  ultFx = new UltimateFx(scene, stoneMat, fireballs.particles, {
+    // Far-off ultimates still carry, just quieter
+    sound: (kind, at) => sound.ultimate(kind, 0.3 + 0.7 * ultCloseness(at)),
+    shake: (at, strength) => {
+      if (!reducedMotion?.matches) viewShake = Math.max(viewShake, strength * ultCloseness(at));
+    },
+    flash: (at, color, alpha) => ui.flashUltimate(color, alpha * ultCloseness(at) * (reducedMotion?.matches ? 0.4 : 1)),
+  });
+  ultFx.prewarm(renderer, camera);
   toggleAuthModal(false);
   setupFirebaseAuth();
   setupTopBar();
@@ -2456,19 +2488,14 @@ function init() {
         if (pts.length < 2 || pts.length > ult.maxTargets + 1) return;
         if (!pts.every((p) => Array.isArray(p) && p.length === 3 && p.every(ok))) return;
         ultFx.chain(pts.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
-        sound.ultBlast();
         return;
       }
       if (![data.x, data.y, data.z].every(ok)) return;
       const at = new THREE.Vector3(data.x, data.y, data.z);
       if (data.k === 'fire') {
-        ultFx.meteor(at, ult.delay, ult.radius, () => {
-          fireballs.burst(at.clone().setY(at.y + 0.6), 'fire', METEOR_BURST_SCALE);
-          sound.ultBlast();
-        });
+        ultFx.meteor(at, ult.delay, ult.radius);
         return;
       }
-      sound.ultBlast();
       if (data.k === 'ice') ultFx.nova(at, ult.radius);
       else if (data.k === 'air') ultFx.cyclone(at, ult.radius);
       else if (data.k === 'earth') addStoneWall(stoneWallBox(at.x, at.z, data.a === 'x' ? 'x' : 'z'), at.y);
@@ -3053,8 +3080,6 @@ function castUltimate() {
   if (spell === 'fire') {
     const point = meteorPoint(ult.range);
     ultFx.meteor(point, ult.delay, ult.radius, () => {
-      fireballs.burst(point.clone().setY(point.y + 0.6), 'fire', METEOR_BURST_SCALE);
-      sound.ultBlast();
       for (const [id, player] of ultTargets()) {
         const dx = player.position.x - point.x;
         const dz = player.position.z - point.z;
@@ -3114,11 +3139,12 @@ function castUltimate() {
     payload = { k: spell, x: round(cx), y: round(floorY), z: round(cz), a: axis };
   }
 
-  if (spell !== 'fire') sound.ultBlast();
   ultCharge = 0;
   refreshUltUi();
   network.sendUlt(payload);
   strike();
+  if (!reducedMotion?.matches) ultPunch = 1;
+  ui.showUltimateBanner(ult.icon, ult.name, spell);
   ui.addKillEntry(`You unleashed ${ult.name}!`, 'streak');
 }
 
@@ -3164,8 +3190,6 @@ function castBotUltimate(botId, bot, target) {
     const t = target.position;
     const point = new THREE.Vector3(t.x, floorBelow(t.x, t.z, t.y), t.z);
     ultFx.meteor(point, ult.delay, ult.radius, () => {
-      fireballs.burst(point.clone().setY(point.y + 0.6), 'fire', METEOR_BURST_SCALE);
-      sound.ultBlast();
       for (const [id, player] of botUltTargets(botId)) {
         const dx = player.position.x - point.x;
         const dz = player.position.z - point.z;
@@ -3203,7 +3227,6 @@ function castBotUltimate(botId, bot, target) {
     payload = { k: spell, x: round(center.x), y: round(center.y), z: round(center.z) };
   }
 
-  if (spell !== 'fire') sound.ultBlast();
   bot.ult = 0;
   // `b` names the bot, so other players' feeds credit it rather than the host
   network.sendUlt({ ...payload, b: botId });
@@ -3363,9 +3386,13 @@ function updateCamera(delta = 0) {
       THREE.MathUtils.lerp(WAND_HIP_ROT.y, 0, aimBlend),
       THREE.MathUtils.lerp(WAND_HIP_ROT.z, 0, aimBlend)
     );
+    // Thrust the wand up and forward as an ultimate goes off
+    firstPersonWand.position.y += 0.1 * ultPunch;
+    firstPersonWand.position.z -= 0.14 * ultPunch;
+    firstPersonWand.rotation.x += 0.35 * ultPunch;
   }
 
-  camera.fov = THREE.MathUtils.lerp(settings.fov, ADS_FOV, aimBlend);
+  camera.fov = THREE.MathUtils.lerp(settings.fov + ULT_PUNCH_FOV * ultPunch, ADS_FOV, aimBlend);
   camera.updateProjectionMatrix();
 
   if (scopeOverlayEl) {

@@ -73,14 +73,16 @@ export class SoundManager {
     osc.stop(t + duration + 0.02);
   }
 
-  // A filtered burst of noise (thuds, ticks, buzzes)
-  _noiseBurst(filterType, frequency, start, duration, peak) {
+  // A filtered burst of noise (thuds, ticks, buzzes), optionally sweeping the filter
+  _noiseBurst(filterType, frequency, start, duration, peak, endFrequency = frequency) {
     const t = this.ctx.currentTime + start;
     const src = this.ctx.createBufferSource();
     src.buffer = this._noise;
+    src.loop = true; // the buffer is a second long; some sounds run past that
     const filter = this.ctx.createBiquadFilter();
     filter.type = filterType;
-    filter.frequency.value = frequency;
+    filter.frequency.setValueAtTime(frequency, t);
+    if (endFrequency !== frequency) filter.frequency.exponentialRampToValueAtTime(endFrequency, t + duration);
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(peak, t);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
@@ -166,13 +168,54 @@ export class SoundManager {
     this._noiseBurst('highpass', 8000, 0.15, 0.4, 0.04);
   }
 
-  /** Deep boom with a bright crack on top, for casting an ultimate (or a meteor landing). */
-  ultBlast() {
+  /** Each ultimate's own sound; `level` (0..1) turns down ones going off far away. */
+  ultimate(kind, level = 1) {
     if (!this._ready) return;
-    this._tone('sine', 110, 0, 0.7, 0.5, 38);
-    this._tone('sawtooth', 220, 0, 0.25, 0.08, 70);
-    this._noiseBurst('lowpass', 1200, 0, 0.5, 0.4);
-    this._noiseBurst('highpass', 5000, 0, 0.12, 0.12);
+    const tone = (type, freq, start, duration, peak, end) => this._tone(type, freq, start, duration, peak * level, end);
+    const noise = (filter, freq, start, duration, peak, end) => this._noiseBurst(filter, freq, start, duration, peak * level, end);
+    // A sub-bass drop under the big ones, so they're felt as much as heard
+    const boom = (peak) => {
+      tone('sine', 120, 0, 1.1, peak, 30);
+      tone('triangle', 75, 0, 0.8, peak * 0.5, 28);
+    };
+    switch (kind) {
+      case 'meteorFall': // a whistle dropping towards you over a swelling roar
+        tone('sine', 1500, 0, 1, 0.16, 240);
+        tone('sawtooth', 420, 0, 1, 0.06, 90);
+        noise('lowpass', 350, 0.35, 0.65, 0.4, 1500);
+        break;
+      case 'meteorHit':
+        boom(0.6);
+        noise('lowpass', 2200, 0, 0.9, 0.55, 200);
+        noise('highpass', 4000, 0, 0.14, 0.16);
+        noise('lowpass', 500, 0.25, 1.3, 0.22, 120); // rumbling away
+        break;
+      case 'ice': // a glassy crack, then the spikes running outwards
+        tone('sine', 110, 0, 0.5, 0.4, 45);
+        noise('highpass', 5200, 0, 0.18, 0.22);
+        [2637, 3136, 2349, 3520, 2794, 4186].forEach((f, i) => tone('sine', f, i * 0.04, 0.4, 0.06, f * 0.97));
+        noise('bandpass', 3800, 0.05, 0.5, 0.16, 1400);
+        break;
+      case 'lightning': // a crack right on top of you, thunder after
+        noise('highpass', 3000, 0, 0.16, 0.4);
+        tone('sawtooth', 2400, 0, 0.14, 0.1, 90);
+        boom(0.45);
+        noise('lowpass', 900, 0.08, 1.5, 0.4, 110);
+        break;
+      case 'air': // a gust that sweeps up and dies down
+        tone('sine', 90, 0, 0.6, 0.35, 45);
+        noise('bandpass', 450, 0, 0.7, 0.55, 2400);
+        noise('bandpass', 2000, 0.45, 1, 0.3, 400);
+        break;
+      case 'earth': // stone grinding up, one thud per slab
+        boom(0.4);
+        [0, 0.07, 0.14].forEach((at) => noise('lowpass', 650, at, 0.22, 0.4, 180));
+        noise('bandpass', 1100, 0, 0.35, 0.2, 400);
+        break;
+      default: // 'crumble': the wall going back down
+        noise('lowpass', 600, 0, 0.6, 0.3, 150);
+        tone('sine', 80, 0, 0.4, 0.2, 40);
+    }
   }
 
   /** Low descending tone when you go down. */

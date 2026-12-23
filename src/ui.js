@@ -38,6 +38,8 @@ export class UIManager {
     this._teamScore = document.getElementById('team-score');
     this._roundBanner = document.getElementById('round-banner');
     this._ult = document.getElementById('ult-meter');
+    this._ultFlash = document.getElementById('ult-flash');
+    this._ultBanner = document.getElementById('ult-banner');
     this._ultFill = this._ult?.querySelector('.ult-fill');
     this._ultName = this._ult?.querySelector('.ult-name');
   }
@@ -51,6 +53,24 @@ export class UIManager {
     const label = ready ? `${name} ready` : name;
     this._ultLabel = label;
     if (this._ultName.textContent !== label) this._ultName.textContent = label;
+  }
+
+  /** One soft wash of colour over the screen; `alpha` is how strong it starts. */
+  flashUltimate(color, alpha) {
+    if (!this._ultFlash || alpha < 0.02) return;
+    this._ultFlash.getAnimations().forEach((a) => a.cancel());
+    this._ultFlash.style.background = `#${color.toString(16).padStart(6, '0')}`;
+    this._ultFlash.animate([{ opacity: alpha }, { opacity: 0 }], { duration: 380, easing: 'ease-out' });
+  }
+
+  /** The ultimate's name in its element's colours, as you cast it. */
+  showUltimateBanner(icon, name, spell) {
+    if (!this._ultBanner) return;
+    this._ultBanner.dataset.spell = spell;
+    this._ultBanner.textContent = `${icon} ${name}`;
+    this._ultBanner.classList.remove('is-showing');
+    void this._ultBanner.offsetWidth;
+    this._ultBanner.classList.add('is-showing');
   }
 
   /** Briefly swaps the meter label for a message (e.g. no target in sight). */

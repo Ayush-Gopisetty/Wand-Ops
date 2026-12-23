@@ -312,11 +312,6 @@ export class FireballManager {
     }
   }
 
-  /** The impact burst on its own, for effects that aren't projectiles (ultimates); it opens upwards. */
-  burst(position, spell, scale = 1) {
-    this._impact(position, spell, _normal.set(0, 1, 0), scale);
-  }
-
   /** Sparks spray off the surface along `normal`, with a shockwave lying flat against it. */
   _impact(position, spell, normal, scale = 1) {
     const vfx = SPELL_VFX[spell];
