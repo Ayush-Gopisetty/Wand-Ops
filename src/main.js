@@ -1440,6 +1440,7 @@ function openHudChat() {
   const form = document.getElementById('hud-chat-form');
   if (!form || !form.hidden) return;
   form.hidden = false;
+  controls.onTouchRelease?.(); // a thumb still on the joystick shouldn't keep you walking
   document.getElementById('hud-chat')?.classList.add('open');
   // Release held movement keys: their keyups will go to the input, not the game
   controls.clearInput();
@@ -1578,6 +1579,16 @@ function setupTopBar() {
     e.preventDefault();
     openHudChat();
   });
+  // Phones have no Enter or Esc key: tap the prompt to open, tap anywhere else to cancel
+  document.getElementById('hud-chat-hint')?.addEventListener('click', () => {
+    if (controls.isLocked) openHudChat();
+  });
+  if (TOUCH_MODE) {
+    if (hudInput) hudInput.placeholder = 'Say something…';
+    document.addEventListener('pointerdown', (e) => {
+      if (controls.typing && !e.target.closest?.('#hud-chat')) closeHudChat();
+    }, { capture: true });
+  }
   hudInput?.addEventListener('keydown', (e) => {
     // Keep typed keys away from the game's movement, jump and scoreboard handlers
     e.stopPropagation();

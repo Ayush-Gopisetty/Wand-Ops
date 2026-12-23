@@ -31,7 +31,7 @@ Built with [Three.js](https://threejs.org/) and [Vite](https://vitejs.dev/). Mul
 - **Ultimates**: fill the meter by dealing damage, then press Q. Each spell has its own (Meteor, Frost Nova, Chain Lightning, Cyclone, Stone Wall), with its own sound and effects that shake the camera of anyone nearby.
 - **Sound**: synthesized sound effects, including a distinct hit sound for each spell, a kill chime and a low-health heartbeat.
 - **Settings**: mouse sensitivity, field of view, volume and mute, and an FPS counter toggle, saved in the browser.
-- **Chat**: from the lobby, or press Enter in a match.
+- **Chat**: from the lobby, or in a match with Enter (tap the chat prompt on a phone). The prompt and recent messages stay on screen.
 - **Accounts**: sign in with Google to keep coins and lifetime stats across devices.
 - **Scoreboard and kill feed.**
 - **Abuse protection**: each client rate-limits and validates incoming multiplayer events, so one modified client can't flood or spoof others.
