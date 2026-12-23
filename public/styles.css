@@ -374,8 +374,37 @@ body {
   overflow-wrap: anywhere;
   transition: opacity 0.6s ease;
 }
-.hud-chat-line.faded { opacity: 0; }
+/* Older messages dim but stay put, so there's always something to reply to */
+.hud-chat-line.faded { opacity: 0.6; }
 #hud-chat.open .hud-chat-line { opacity: 1; }
+
+/* Always on screen during a match, so nobody has to discover that chat exists */
+#hud-chat-hint {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(216, 185, 255, 0.35);
+  background: rgba(8, 9, 22, 0.6);
+  color: rgba(242, 238, 250, 0.9);
+  font: inherit;
+  font-size: 12.5px;
+  text-shadow: 0 1px 2px #000;
+}
+#hud-chat.open #hud-chat-hint { display: none; }
+#hud-chat-hint kbd {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(0, 0, 0, 0.4);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+}
+.hud-chat-hint-touch { display: none; }
 .hud-chat-name { font-weight: 700; color: #d8b9ff; margin-right: 6px; }
 .hud-chat-line.mine .hud-chat-name { color: #f1ff3a; }
 
@@ -2503,6 +2532,13 @@ body.touch-controls #hud-chat {
   width: min(320px, 46vw);
 }
 body.touch-controls #hud-chat-log > :nth-last-child(n+4) { display: none; }
+/* Once it goes quiet only the last message stays, to keep the view clear */
+body.touch-controls #hud-chat:not(.open) .hud-chat-line.faded:not(:last-child) { display: none; }
+body.touch-controls #hud-chat { z-index: 21; } /* above the touch pad, so the prompt can be tapped */
+body.touch-controls #hud-chat-hint { align-self: center; pointer-events: auto; padding: 8px 14px; }
+body.touch-controls .hud-chat-hint-keys { display: none; }
+body.touch-controls .hud-chat-hint-touch { display: inline; }
+body.touch-controls #hud-chat-input { font-size: 16px; } /* smaller text makes iPhones zoom the page in */
 body.touch-controls #health-wrap { bottom: 14px; }
 body.touch-controls #health-track { width: 180px; }
 body.touch-controls #spell-indicator { bottom: 52px; font-size: 12px; }

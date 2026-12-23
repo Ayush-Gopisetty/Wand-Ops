@@ -102,6 +102,11 @@
 
     <div id="hud-chat">
       <div id="hud-chat-log" aria-live="polite"></div>
+      <button id="hud-chat-hint" type="button" tabindex="-1">
+        <span aria-hidden="true">💬</span>
+        <span class="hud-chat-hint-keys">Press <kbd>Enter</kbd> to chat</span>
+        <span class="hud-chat-hint-touch">Tap to chat</span>
+      </button>
       <form id="hud-chat-form" hidden>
         <input id="hud-chat-input" type="text" maxlength="120" placeholder="Enter to send · Esc to cancel" autocomplete="off" />
       </form>
