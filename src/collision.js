@@ -58,17 +58,22 @@ export function getGroundY(x, z, currentY, colliders, rampFeetY = currentY) {
 }
 
 /**
- * True when point p is inside a wall/cover box or a tree trunk: the solids that stop spells
- * and block line of sight. Boxes have no bottom, so anything below their top counts.
+ * True when point p is inside a wall/cover box, a tree trunk or the solid stone of a staircase: the
+ * things that stop spells and block line of sight. Boxes have no bottom, so anything below their top counts.
  */
 export function pointInSolid(p, colliders) {
   for (const box of colliders.boxes || []) {
-    if (p.y < box.maxY && p.x > box.xMin && p.x < box.xMax && p.z > box.zMin && p.z < box.zMax) return true;
+    // `top` is the real stone height where it's lower than the height that blocks walking
+    if (p.y < (box.top ?? box.maxY) && p.x > box.xMin && p.x < box.xMax && p.z > box.zMin && p.z < box.zMax) return true;
   }
   for (const tree of colliders.trees || []) {
     if (tree.maxY !== undefined && p.y >= tree.maxY) continue;
     const dx = p.x - tree.x, dz = p.z - tree.z;
     if (dx * dx + dz * dz < tree.radius * tree.radius) return true;
+  }
+  for (const r of colliders.ramps || []) {
+    // Ramp heights are where a player's position sits, GROUND_Y above the stone itself
+    if (!r.ladder && inFootprint(r, p.x, p.z) && p.y < rampSurfaceY(r, p.x, p.z) - GROUND_Y) return true;
   }
   return false;
 }

@@ -2234,6 +2234,7 @@ function init() {
 
   controls = new Controls({ touch: TOUCH_MODE });
   ui = new UIManager();
+  ui.setMinimapLayout(colliders);
   if (TOUCH_MODE) {
     document.body.classList.add('touch-controls');
     touchUi = attachTouchControls(controls, {
