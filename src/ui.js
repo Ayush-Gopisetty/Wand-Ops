@@ -7,6 +7,8 @@ export const SPELL_LABELS = {
   freeze: '❄️ Frost Nova', // the ultimate's effect, e.g. on the death screen
 };
 
+const HEAVY_HIT = 30; // damage from which a hit's number gets the heavy look
+
 /**
  * Minimal HUD manager.
  * All DOM queries happen once at construction - no per-frame querySelector calls.
@@ -237,14 +239,18 @@ export class UIManager {
     this._killConfirm.classList.add('is-showing');
   }
 
+  /** Bigger hits get bigger numbers, and the heaviest (earth, ultimates) their own look. */
   addDamageNumber(amount, variant = 'dealt') {
     const el = document.createElement('div');
     const spreadX = (Math.random() - 0.5) * 80;
     const spreadY = Math.random() * 36;
-    el.className = `damage-number damage-${variant}`;
+    const size = Math.max(1.1, Math.min(2.5, 0.8 + amount * 0.035)); // rem: 12 -> 1.2, 20 -> 1.5, 36 -> 2.1
+    el.className = `damage-number damage-${variant}${amount >= HEAVY_HIT ? ' is-heavy' : ''}`;
+    el.style.fontSize = `${size}rem`;
     el.textContent = Math.round(amount);
     el.style.left = `calc(50% + ${spreadX}px)`;
-    el.style.top = `calc(42% + ${spreadY}px)`;
+    // Lift bigger numbers so they grow away from the crosshair instead of over it
+    el.style.top = `calc(42% + ${spreadY - (size - 1.1) * 22}px)`;
     this._damageNumbers.appendChild(el);
 
     setTimeout(() => el.remove(), 820);

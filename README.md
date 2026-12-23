@@ -27,6 +27,7 @@ Built with [Three.js](https://threejs.org/) and [Vite](https://vitejs.dev/). Mul
 
 - **Bots** fill the lobby to three combatants: 1 human gets 2 bots, 2 humans get 1 bot, and 3 or more humans get none. The lowest-numbered human runs the bots and everyone else mirrors them.
 - **Coins and skins**: every kill earns a coin and daily quests pay more. Spend coins on skins in four rarity tiers, from common recolours up to Epic and Legendary skins with glowing patterns or a translucent robe.
+- **Impact**: every spell bursts where it lands (walls, ground or wizard) with its own sparks and shockwave, sized by its damage. Hits tilt your view away from the attacker (off with your device's reduced motion setting), and bigger hits show bigger damage numbers.
 - **Sound**: synthesized sound effects, including a distinct hit sound for each spell, a kill chime and a low-health heartbeat.
 - **Settings**: mouse sensitivity, field of view, volume and mute, and an FPS counter toggle, saved in the browser.
 - **Chat**: from the lobby, or press Enter in a match.
