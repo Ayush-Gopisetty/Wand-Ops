@@ -10,7 +10,11 @@ const MAX_STEP  = 0.25;
 
 const PARTICLE_COUNT = 1500;
 const FLASH_COUNT    = 8;
-const IMPACT_SPARKS  = 22;
+const RING_COUNT     = 8;
+const PUFF_COUNT     = 16;
+const FLOOR_Y        = 0.05;   // a bolt this low has hit the ground
+const SPARK_GRAVITY  = 9;
+const REFERENCE_DAMAGE = 16;   // a hit of this size gets a burst at scale 1; heavier ones grow from there
 
 // Damage per hit, seconds between casts and projectile speed. Damage per second stays in a similar band,
 // so the wands differ in feel rather than raw power: lightning is rapid, earth is a slow, heavy hitter.
@@ -26,6 +30,16 @@ export const SPELL_CONFIG = {
 
 export const castCooldown = (spell) => (SPELL_CONFIG[spell] ?? SPELL_CONFIG.fire).cooldown;
 
+// How each spell lands: spark count and speed, how hard the sparks fall, the shockwave's reach, and an
+// optional lingering puff (smoke, mist or dust)
+const IMPACT_VFX = {
+  fire:      { sparks: 26, speed: 5,   gravity: 0.5, ring: 1.5, puff: 0x3a2c26, puffAlpha: 0.45 },
+  ice:       { sparks: 24, speed: 5,   gravity: 1.2, ring: 1.3, puff: 0xd8f1ff, puffAlpha: 0.4 },
+  lightning: { sparks: 20, speed: 9,   gravity: 0,   ring: 1.2, puff: null,     puffAlpha: 0 },
+  air:       { sparks: 18, speed: 5.5, gravity: 0,   ring: 2.2, puff: 0xe6fbff, puffAlpha: 0.3 },
+  earth:     { sparks: 34, speed: 5.5, gravity: 1.6, ring: 1.4, puff: 0x8f7450, puffAlpha: 0.6 },
+};
+
 // Per-spell look: glow colour/size, trail colours, trail rate and how the trail particles move
 const SPELL_VFX = {
   fire:      { glow: 0xff5a1a, glowSize: 1.0,  trail: [0xff6a10, 0xffc04a], streak: 0xff7a1a, rate: 90, life: 0.35, drift: 0.6,  rise: 0.6 },
@@ -37,6 +51,8 @@ const SPELL_VFX = {
 
 const _forward = new THREE.Vector3(0, 0, 1);
 const _color = new THREE.Color();
+const _normal = new THREE.Vector3();
+const _probe = new THREE.Vector3();
 
 function makeGlowTexture() {
   const size = 64;
@@ -81,6 +97,7 @@ class ParticlePool {
     this.colors = new Float32Array(PARTICLE_COUNT * 4);
     this.base = new Float32Array(PARTICLE_COUNT * 3);
     this.velocity = new Float32Array(PARTICLE_COUNT * 3);
+    this.gravity = new Float32Array(PARTICLE_COUNT);
     this.life = new Float32Array(PARTICLE_COUNT);
     this.maxLife = new Float32Array(PARTICLE_COUNT);
     this.next = 0;
@@ -98,7 +115,7 @@ class ParticlePool {
     scene.add(this.points);
   }
 
-  emit(x, y, z, vx, vy, vz, hex, life) {
+  emit(x, y, z, vx, vy, vz, hex, life, gravity = 0) {
     const i = this.next;
     this.next = (this.next + 1) % PARTICLE_COUNT;
     const j = i * 3;
@@ -106,6 +123,7 @@ class ParticlePool {
     this.positions[j] = x; this.positions[j + 1] = y; this.positions[j + 2] = z;
     this.velocity[j] = vx; this.velocity[j + 1] = vy; this.velocity[j + 2] = vz;
     this.base[j] = _color.r; this.base[j + 1] = _color.g; this.base[j + 2] = _color.b;
+    this.gravity[i] = gravity;
     this.life[i] = this.maxLife[i] = life;
   }
 
@@ -116,6 +134,7 @@ class ParticlePool {
       const j = i * 3;
       this.life[i] -= delta;
       const fade = Math.max(0, this.life[i] / this.maxLife[i]);
+      this.velocity[j + 1] -= this.gravity[i] * delta;
       this.positions[j] += this.velocity[j] * delta;
       this.positions[j + 1] += this.velocity[j + 1] * delta;
       this.positions[j + 2] += this.velocity[j + 2] * delta;
@@ -141,6 +160,7 @@ export class FireballManager {
   constructor(scene) {
     this.scene     = scene;
     this.fireballs = [];
+    this.viewerId  = null; // whose eyes we're looking through
 
     const glowTex = makeGlowTexture();
     this.particles = new ParticlePool(scene, glowTex);
@@ -173,9 +193,26 @@ export class FireballManager {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial(translucent({ map: glowTex, opacity: 0 })));
       sprite.visible = false;
       scene.add(sprite);
-      return { sprite, t: 0, duration: 0.2 };
+      return { sprite, t: 0, duration: 0.2, scale: 1 };
     });
     this.nextFlash = 0;
+
+    const ringGeo = new THREE.RingGeometry(0.78, 1, 32);
+    this.rings = Array.from({ length: RING_COUNT }, () => {
+      const mesh = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial(translucent({ side: THREE.DoubleSide })));
+      mesh.visible = false;
+      scene.add(mesh);
+      return { mesh, t: 0, duration: 0.3, scale: 1 };
+    });
+    this.nextRing = 0;
+
+    this.puffs = Array.from({ length: PUFF_COUNT }, () => {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial(translucent({ map: glowTex })));
+      sprite.visible = false;
+      scene.add(sprite);
+      return { sprite, velocity: new THREE.Vector3(), t: 0, duration: 0.7, scale: 1, alpha: 0 };
+    });
+    this.nextPuff = 0;
   }
 
   spawn(position, direction, ownerId, spell = 'fire') {
@@ -275,51 +312,111 @@ export class FireballManager {
     }
   }
 
-  /** The impact burst on its own, for effects that aren't projectiles (ultimates). */
-  burst(position, spell) {
-    this._impact(position, spell);
+  /** The impact burst on its own, for effects that aren't projectiles (ultimates); it opens upwards. */
+  burst(position, spell, scale = 1) {
+    this._impact(position, spell, _normal.set(0, 1, 0), scale);
   }
 
-  _impact(position, spell) {
+  /** Sparks spray off the surface along `normal`, with a shockwave lying flat against it. */
+  _impact(position, spell, normal, scale = 1) {
     const vfx = SPELL_VFX[spell];
-    for (let i = 0; i < IMPACT_SPARKS; i++) {
+    const hit = IMPACT_VFX[spell];
+    const sparks = Math.round(hit.sparks * Math.min(scale, 1.6));
+    for (let i = 0; i < sparks; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
-      const speed = 2.5 + Math.random() * 3.5;
+      const speed = hit.speed * (0.4 + Math.random() * 0.8) * scale;
+      let x = Math.sin(phi) * Math.cos(theta);
+      let y = Math.cos(phi);
+      let z = Math.sin(phi) * Math.sin(theta);
+      // Mirror anything heading into the surface back out of it
+      const into = x * normal.x + y * normal.y + z * normal.z;
+      if (into < 0) { x -= 2 * into * normal.x; y -= 2 * into * normal.y; z -= 2 * into * normal.z; }
       this.particles.emit(
         position.x, position.y, position.z,
-        Math.sin(phi) * Math.cos(theta) * speed,
-        Math.cos(phi) * speed + 1,
-        Math.sin(phi) * Math.sin(theta) * speed,
+        (x + normal.x * 0.5) * speed, (y + normal.y * 0.5) * speed, (z + normal.z * 0.5) * speed,
         vfx.trail[i % 2],
-        0.3 + Math.random() * 0.25,
+        0.35 + Math.random() * 0.35,
+        hit.gravity * SPARK_GRAVITY,
       );
     }
+
+    const ring = this.rings[this.nextRing];
+    this.nextRing = (this.nextRing + 1) % RING_COUNT;
+    ring.mesh.material.color.setHex(vfx.streak);
+    ring.mesh.position.copy(position);
+    ring.mesh.quaternion.setFromUnitVectors(_forward, normal);
+    ring.scale = hit.ring * scale;
+    ring.t = 0;
+    this._poseRing(ring, 0);
+    ring.mesh.visible = true;
+
+    if (hit.puff !== null) {
+      for (let i = 0; i < 2; i++) {
+        const puff = this.puffs[this.nextPuff];
+        this.nextPuff = (this.nextPuff + 1) % PUFF_COUNT;
+        puff.sprite.material.color.setHex(hit.puff);
+        puff.sprite.position.copy(position);
+        puff.velocity.set(Math.random() - 0.5, Math.random() * 0.5 + 0.3, Math.random() - 0.5).addScaledVector(normal, 1.2);
+        puff.scale = scale;
+        puff.alpha = hit.puffAlpha;
+        puff.t = 0;
+        this._posePuff(puff, 0);
+        puff.sprite.visible = true;
+      }
+    }
+
     const flash = this.flashes[this.nextFlash];
     this.nextFlash = (this.nextFlash + 1) % FLASH_COUNT;
     flash.sprite.material.color.setHex(vfx.glow);
     flash.sprite.position.copy(position);
-    flash.sprite.scale.setScalar(0.4);
+    flash.scale = scale;
+    flash.sprite.scale.setScalar(0.4 * scale);
     flash.sprite.material.opacity = 1;
     flash.sprite.visible = true;
     flash.t = 0;
   }
 
-  _updateFlashes(delta) {
+  _poseRing(ring, k) {
+    ring.mesh.scale.setScalar(ring.scale * (0.15 + 0.85 * (1 - (1 - k) ** 3))); // fast, then settling
+    ring.mesh.material.opacity = 0.8 * (1 - k);
+  }
+
+  _posePuff(puff, k) {
+    puff.sprite.scale.setScalar(puff.scale * (0.6 + 1.3 * k));
+    puff.sprite.material.opacity = puff.alpha * (1 - k);
+  }
+
+  _updateBursts(delta) {
     for (const flash of this.flashes) {
       if (!flash.sprite.visible) continue;
       flash.t += delta;
       const k = flash.t / flash.duration;
       if (k >= 1) { flash.sprite.visible = false; continue; }
-      flash.sprite.scale.setScalar(0.4 + 2.2 * k);
+      flash.sprite.scale.setScalar(flash.scale * (0.4 + 2.2 * k));
       flash.sprite.material.opacity = 1 - k;
+    }
+    for (const ring of this.rings) {
+      if (!ring.mesh.visible) continue;
+      ring.t += delta;
+      const k = ring.t / ring.duration;
+      if (k >= 1) { ring.mesh.visible = false; continue; }
+      this._poseRing(ring, k);
+    }
+    for (const puff of this.puffs) {
+      if (!puff.sprite.visible) continue;
+      puff.t += delta;
+      const k = puff.t / puff.duration;
+      if (k >= 1) { puff.sprite.visible = false; continue; }
+      puff.sprite.position.addScaledVector(puff.velocity, delta);
+      this._posePuff(puff, k);
     }
   }
 
   /** `canHit(ownerId, targetId)` lets projectiles pass through teammates. */
   update(delta, targets, simulatedOwners, onHit, colliders, canHit = null) {
     this.particles.update(delta);
-    this._updateFlashes(delta);
+    this._updateBursts(delta);
 
     for (let i = this.fireballs.length - 1; i >= 0; i--) {
       const fb = this.fireballs[i];
@@ -349,10 +446,14 @@ export class FireballManager {
       // Arena walls
       if (Math.abs(p.x) >= colliders.arenaSize - 0.4 ||
           Math.abs(p.z) >= colliders.arenaSize - 0.4) {
-        this._remove(i, true, true); return true;
+        const alongX = Math.abs(p.x) >= Math.abs(p.z);
+        _normal.set(alongX ? -Math.sign(p.x) : 0, 0, alongX ? 0 : -Math.sign(p.z));
+        this._burstAndRemove(i, _normal, true); return true;
       }
       // Walls, cover and tree trunks
-      if (pointInSolid(p, colliders)) { this._remove(i, true, true); return true; }
+      if (pointInSolid(p, colliders)) {
+        this._burstAndRemove(i, this._surfaceNormal(fb, colliders), true); return true;
+      }
     }
 
     // Only the owner's client decides damage; everyone else just shows the projectile stopping on contact
@@ -361,20 +462,48 @@ export class FireballManager {
       if (id === fb.ownerId || (canHit && !canHit(fb.ownerId, id))) continue;
       if (p.distanceTo(player.position) < HIT_DIST) {
         if (simulated) onHit(fb.ownerId, id, fb.cfg.damage, fb.spell, fb.dir);
-        this._remove(i, true);
+        // On yourself the burst is right in front of your eyes, so keep it small enough to see past
+        this._burstAndRemove(i, _normal.copy(fb.dir).negate(), false, id === this.viewerId ? 0.45 : 1);
         return true;
       }
+    }
+
+    // Checked after the targets, so a shot at someone's feet still counts
+    if (p.y <= FLOOR_Y && fb.dir.y < 0) {
+      p.y = FLOOR_Y;
+      this._burstAndRemove(i, _normal.set(0, 1, 0));
+      return true;
     }
     return false;
   }
 
-  _remove(index, impact = false, hitSolid = false) {
-    const fb = this.fireballs[index];
-    if (impact) {
-      // Solids are only detected once the projectile is inside them; back the burst out to the surface
-      const at = hitSolid ? fb.mesh.position.clone().addScaledVector(fb.dir, -MAX_STEP) : fb.mesh.position;
-      this._impact(at, fb.spell);
+  /** Which way the surface a projectile just entered faces: the axis it can back out along. */
+  _surfaceNormal(fb, colliders) {
+    const p = fb.mesh.position;
+    for (const axis of ['x', 'z', 'y']) {
+      const d = fb.dir[axis];
+      if (Math.abs(d) < 0.05) continue;
+      _probe.copy(p);
+      _probe[axis] -= d * MAX_STEP * 1.05;
+      if (!pointInSolid(_probe, colliders)) {
+        _normal.set(0, 0, 0)[axis] = -Math.sign(d);
+        return _normal;
+      }
     }
+    return _normal.copy(fb.dir).negate(); // corners and round towers: straight back at the caster
+  }
+
+  _burstAndRemove(index, normal, hitSolid = false, scale = 1) {
+    const fb = this.fireballs[index];
+    const at = fb.mesh.position;
+    // Solids are only detected once the projectile is inside them; back the burst out to the surface
+    if (hitSolid) at.addScaledVector(fb.dir, -MAX_STEP);
+    this._impact(at, fb.spell, normal, scale * Math.sqrt(fb.cfg.damage / REFERENCE_DAMAGE));
+    this._remove(index);
+  }
+
+  _remove(index) {
+    const fb = this.fireballs[index];
     this.scene.remove(fb.mesh);
     this.fireballs.splice(index, 1);
   }
@@ -383,5 +512,7 @@ export class FireballManager {
     this.fireballs.forEach(fb => this.scene.remove(fb.mesh));
     this.fireballs = [];
     this.particles.clear();
+    for (const { sprite } of [...this.flashes, ...this.puffs]) sprite.visible = false;
+    for (const { mesh } of this.rings) mesh.visible = false;
   }
 }

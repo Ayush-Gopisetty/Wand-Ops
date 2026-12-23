@@ -639,6 +639,25 @@ body {
   color: #ff7b72;
 }
 
+/* Heavy hits (30+): hotter colour, an outline and a harder pop */
+.damage-number.is-heavy {
+  -webkit-text-stroke: 3px rgba(30, 6, 6, 0.85);
+  paint-order: stroke fill;
+  animation-name: floatDamageHeavy;
+}
+.damage-dealt.is-heavy { color: #ff9a3c; }
+.damage-taken.is-heavy { color: #ff4a4a; }
+
+@keyframes floatDamageHeavy {
+  0%   { opacity: 0; transform: translate(-50%, 8px) scale(1.7); }
+  14%  { opacity: 1; transform: translate(-50%, 0) scale(0.92); }
+  24%  { transform: translate(-50%, 0) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -48px) scale(1.05); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .damage-number.is-heavy { animation-name: floatDamage; }
+}
+
 @keyframes floatDamage {
   0% {
     opacity: 0;

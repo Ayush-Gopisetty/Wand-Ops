@@ -218,6 +218,17 @@ const KILL_CAM_HEAD_Y = 0.9;
 const KILL_CAM_FOV = 55;
 // Set while the death screen holds the camera where you fell, turned toward whoever got you
 let killCam = null; // { pos, look, targetId }
+
+const METEOR_BURST_SCALE = 2.4;
+
+// A hit knocks the view briefly: mostly a roll, which leaves the crosshair on target, plus a slight nod.
+// It only tilts the picture; cameraYaw/cameraPitch, and so where spells go, never move.
+const KICK_ROLL = THREE.MathUtils.degToRad(3);
+const KICK_NOD = THREE.MathUtils.degToRad(0.8);
+const KICK_FULL_DAMAGE = 36; // the heaviest wand hit gives the full kick
+const KICK_ATTACK = 45;      // 1/s; the view snaps over...
+const KICK_RECOVER = 9;      // ...and eases back in about a third of a second
+const viewKick = { roll: 0, nod: 0, targetRoll: 0, targetNod: 0 };
 const _knockbackVel = new THREE.Vector3();
 const _stepDelta = new THREE.Vector3();
 const _wandBasePos = new THREE.Vector3(0.3, -0.34, -0.64);
@@ -2002,6 +2013,42 @@ function handleLocalDeath(killerId = null, spell = null, verb = 'by') {
   ui.setHealth(localPlayer.health);
 }
 
+/** Tilts the view away from whoever just hit you, harder for bigger hits. */
+function kickView(damage, attackerId) {
+  if (reducedMotion?.matches || !controls.isLocked) return;
+  const strength = clamp(damage / KICK_FULL_DAMAGE, 0.35, 1.2);
+  let side = 0;
+  let front = 1;
+  const attacker = getCombatTarget(attackerId);
+  if (attacker) {
+    const dx = attacker.position.x - localPlayer.position.x;
+    const dz = attacker.position.z - localPlayer.position.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    side = (dx * Math.cos(cameraYaw) - dz * Math.sin(cameraYaw)) / dist;
+    front = (-dx * Math.sin(cameraYaw) - dz * Math.cos(cameraYaw)) / dist;
+  }
+  // Head-on hits still need some roll to be felt; pick a side at random
+  if (Math.abs(side) < 0.5) side = 0.5 * (Math.abs(side) > 0.1 ? Math.sign(side) : Math.random() < 0.5 ? -1 : 1);
+  viewKick.targetRoll = clamp(viewKick.targetRoll + side * strength * KICK_ROLL, -KICK_ROLL * 1.2, KICK_ROLL * 1.2);
+  viewKick.targetNod = clamp(viewKick.targetNod + front * strength * KICK_NOD, -KICK_NOD * 1.2, KICK_NOD * 1.2);
+}
+
+function resetViewKick() {
+  viewKick.roll = viewKick.nod = viewKick.targetRoll = viewKick.targetNod = 0;
+}
+
+function applyViewKick(delta) {
+  const follow = 1 - Math.exp(-KICK_ATTACK * delta);
+  const recover = Math.exp(-KICK_RECOVER * delta);
+  viewKick.roll += (viewKick.targetRoll - viewKick.roll) * follow;
+  viewKick.nod += (viewKick.targetNod - viewKick.nod) * follow;
+  viewKick.targetRoll *= recover;
+  viewKick.targetNod *= recover;
+  // The scope magnifies everything, so a nod there is toned down to match
+  camera.rotateX(viewKick.nod * (1 - 0.7 * aimBlend));
+  camera.rotateZ(viewKick.roll);
+}
+
 function refreshUltUi() {
   ui.setUlt(ultCharge, ULTIMATES[selectedSpell].name);
   touchUi?.setUlt(ultCharge);
@@ -2103,7 +2150,10 @@ function handleBotHit(botId, targetId, damage, spell, dir, fromUlt = false) {
     localPlayer.applySpellEffect(spell);
     lastHitOnMe = { id: botId, spell, at: performance.now() };
     ui.setHealth(localPlayer.health);
-    if (!dead) return;
+    if (!dead) {
+      kickView(damage, botId);
+      return;
+    }
     handleLocalDeath(botId, spell);
   } else {
     const target = remotePlayers.get(targetId);
@@ -2413,7 +2463,7 @@ function init() {
       const at = new THREE.Vector3(data.x, data.y, data.z);
       if (data.k === 'fire') {
         ultFx.meteor(at, ult.delay, ult.radius, () => {
-          fireballs.burst(at.clone().setY(at.y + 0.6), 'fire');
+          fireballs.burst(at.clone().setY(at.y + 0.6), 'fire', METEOR_BURST_SCALE);
           sound.ultBlast();
         });
         return;
@@ -2535,7 +2585,9 @@ function init() {
         }
 
         ui.setHealth(localPlayer.health);
-        if (dead) handleRemoteHitDefeat(isBotId(data.by) ? data.by : actorNr, effect);
+        const attackerId = isBotId(data.by) ? data.by : actorNr;
+        if (dead) handleRemoteHitDefeat(attackerId, effect);
+        else kickView(damage, attackerId);
       } else {
         const target = getCombatTarget(data.targetId);
         if (target && !target.isRespawning) {
@@ -2850,6 +2902,7 @@ function updateWorld(delta) {
   bots.forEach((bot) => bot.player.update(delta));
   remotePlayers.forEach((p) => p.update(delta));
 
+  fireballs.viewerId = localActorId;
   fireballs.update(delta, getCombatTargets(), getSimulatedOwners(), (ownerId, targetId, damage, spell, dir) => {
     if (ownerId === localActorId) {
       applyLocalHit(targetId, damage, spell, dir);
@@ -3000,7 +3053,7 @@ function castUltimate() {
   if (spell === 'fire') {
     const point = meteorPoint(ult.range);
     ultFx.meteor(point, ult.delay, ult.radius, () => {
-      fireballs.burst(point.clone().setY(point.y + 0.6), 'fire');
+      fireballs.burst(point.clone().setY(point.y + 0.6), 'fire', METEOR_BURST_SCALE);
       sound.ultBlast();
       for (const [id, player] of ultTargets()) {
         const dx = player.position.x - point.x;
@@ -3111,7 +3164,7 @@ function castBotUltimate(botId, bot, target) {
     const t = target.position;
     const point = new THREE.Vector3(t.x, floorBelow(t.x, t.z, t.y), t.z);
     ultFx.meteor(point, ult.delay, ult.radius, () => {
-      fireballs.burst(point.clone().setY(point.y + 0.6), 'fire');
+      fireballs.burst(point.clone().setY(point.y + 0.6), 'fire', METEOR_BURST_SCALE);
       sound.ultBlast();
       for (const [id, player] of botUltTargets(botId)) {
         const dx = player.position.x - point.x;
@@ -3269,6 +3322,7 @@ function updateLobbyCamera() {
 
 function updateCamera(delta = 0) {
   if (!controls.isLocked) {
+    resetViewKick();
     updateLobbyCamera();
     return;
   }
@@ -3277,6 +3331,7 @@ function updateCamera(delta = 0) {
     ui.setKillCamMarker(null);
   }
   if (killCam) {
+    resetViewKick();
     updateKillCam(delta);
     return;
   }
@@ -3295,6 +3350,7 @@ function updateCamera(delta = 0) {
     localPlayer.position.z - Math.cos(cameraYaw) * Math.cos(cameraPitch)
   );
   camera.lookAt(_lookAt);
+  applyViewKick(delta);
 
   if (firstPersonWand) {
     const sway = controls.isLocked ? clock.elapsedTime : 0;
