@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { addMeadow, addScenery, makeSky, mergeStatic } from './scenery.js';
 
 const ARENA = 55;
 
@@ -39,14 +40,13 @@ export function fitStoneUVs(mesh) {
 
 export function createScene(canvas) {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x87ceeb);
   scene.fog = new THREE.FogExp2(0xb8dff5, 0.0022);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
 
-  const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 180);
+  const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 260);
 
   // ── Lighting ───────────────────────────────────────────────────────────────
   scene.add(new THREE.AmbientLight(0xfff5e0, 1.1));
@@ -54,6 +54,7 @@ export function createScene(canvas) {
   const sun = new THREE.DirectionalLight(0xfffbe8, 2.8);
   sun.position.set(-24, 42, 18);
   scene.add(sun);
+  scene.background = makeSky(sun.position);
 
   const skyFill = new THREE.DirectionalLight(0xc8e8ff, 0.8);
   skyFill.position.set(20, 18, -20);
@@ -254,6 +255,8 @@ export function createScene(canvas) {
   buildWall(-ARENA,  0,     true);
   buildWall( ARENA,  0,     true);
 
+  const roofs = []; // towers that get a pointed roof: { x, z, y, radius }
+
   // Corner towers + torchlight
   const torchMat = new THREE.MeshStandardMaterial({ color: 0xff8a3d, emissive: 0xff6a1a, emissiveIntensity: 0.5, roughness: 0.5 });
   [-ARENA, ARENA].forEach(tx => [-ARENA, ARENA].forEach(tz => {
@@ -261,12 +264,7 @@ export function createScene(canvas) {
     tower.position.set(tx, 3.4, tz);
     scene.add(tower);
 
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const mb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.3, 1.1), stoneMat);
-      mb.position.set(tx + Math.cos(a) * 1.9, 7.35, tz + Math.sin(a) * 1.9);
-      scene.add(mb);
-    }
+    roofs.push({ x: tx, z: tz, y: 6.8, radius: 2.2 });
 
     // Torch bracket + flame
     const inset = tx > 0 ? -3.5 : 3.5;
@@ -350,7 +348,7 @@ export function createScene(canvas) {
     }
 
     elevPlatforms.push({ xMin: cx - hw, xMax: cx + hw, zMin: cz - hd, zMax: cz + hd, y: GRND_Y_ + L1_H });
-    elevBoxes.push({     xMin: cx - hw, xMax: cx + hw, zMin: cz - hd, zMax: cz + hd, maxY: GRND_Y_ + L1_H });
+    elevBoxes.push({     xMin: cx - hw, xMax: cx + hw, zMin: cz - hd, zMax: cz + hd, maxY: GRND_Y_ + L1_H, top: L1_H });
     if (isZ) {
       elevRamps.push({ xMin: cx - hw, xMax: cx + hw, zMin: Math.min(edgeP, edgeG), zMax: Math.max(edgeP, edgeG), axis: 'z', axisStart: edgeG, axisEnd: edgeP, yStart: GRND_Y_, yEnd: GRND_Y_ + L1_H, steps: 6 });
     } else {
@@ -378,7 +376,7 @@ export function createScene(canvas) {
     addParapet(cx, parY, cz + 4.5, 9, parH, 0.4);
 
     elevPlatforms.push({ xMin: cx - 4.5, xMax: cx + 4.5, zMin: cz - 4.5, zMax: cz + 4.5, y: GRND_Y_ + L2_H });
-    elevBoxes.push({     xMin: cx - 4.5, xMax: cx + 4.5, zMin: cz - 4.5, zMax: cz + 4.5, maxY: GRND_Y_ + L2_H });
+    elevBoxes.push({     xMin: cx - 4.5, xMax: cx + 4.5, zMin: cz - 4.5, zMax: cz + 4.5, maxY: GRND_Y_ + L2_H, top: L2_H });
     elevRamps.push({ xMin: Math.min(edgeP, edgeG), xMax: Math.max(edgeP, edgeG), zMin: cz - 4.5, zMax: cz + 4.5, axis: 'x', axisStart: edgeG, axisEnd: edgeP, yStart: GRND_Y_, yEnd: GRND_Y_ + L2_H, steps: 6 });
   });
 
@@ -482,7 +480,7 @@ export function createScene(canvas) {
       const rXMax = isX ? Math.max(stairLow, stairHigh) : alongCoord + rampHalfW;
       const rZMin = isX ? alongCoord - rampHalfW : Math.min(stairLow, stairHigh);
       const rZMax = isX ? alongCoord + rampHalfW : Math.max(stairLow, stairHigh);
-      elevRamps.push({ xMin: rXMin, xMax: rXMax, zMin: rZMin, zMax: rZMax, axis: constAxis, axisStart: stairLow, axisEnd: rampEnd, yStart: GRND_Y_, yEnd: RING_WY, steps: 6 });
+      elevRamps.push({ xMin: rXMin, xMax: rXMax, zMin: rZMin, zMax: rZMax, axis: constAxis, axisStart: stairLow, axisEnd: rampEnd, yStart: GRND_Y_, yEnd: RING_WY, steps: 6, ladder: isLadder });
     });
 
     // Gate lintel
@@ -498,7 +496,10 @@ export function createScene(canvas) {
     const tower = new THREE.Mesh(new THREE.CylinderGeometry(RING_CTR, RING_CTR * 1.1, RING_CTH, 10), stoneMat);
     tower.position.set(tx, RING_CTH / 2, tz);
     scene.add(tower);
-    for (let i = 0; i < 10; i++) {
+    // The two you can climb keep an open, battlemented top; the other two are roofed
+    const climbable = tx === tz;
+    if (!climbable) roofs.push({ x: tx, z: tz, y: RING_CTH, radius: RING_CTR });
+    for (let i = 0; climbable && i < 10; i++) {
       if (i % 2 !== 0) continue;
       const a = (i / 10) * Math.PI * 2;
       const mb = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.1, 0.9), stoneMat);
@@ -523,7 +524,7 @@ export function createScene(canvas) {
     const reach = tx - sx * 2.2;
     elevRamps.push({
       xMin: Math.min(start, reach), xMax: Math.max(start, reach), zMin: tz - 0.6, zMax: tz + 0.6,
-      axis: 'x', axisStart: start, axisEnd: end, yStart: RING_WY, yEnd: TOWER_TOP_Y, steps: 6,
+      axis: 'x', axisStart: start, axisEnd: end, yStart: RING_WY, yEnd: TOWER_TOP_Y, steps: 6, ladder: true,
     });
     elevPlatforms.push({ xMin: tx - 2.2, xMax: tx + 2.2, zMin: tz - 2.2, zMax: tz + 2.2, y: TOWER_TOP_Y });
   });
@@ -595,6 +596,11 @@ export function createScene(canvas) {
   }
   [[30, 44], [-30, -44], [44, -30], [-44, 30]].forEach(([x, z]) => addRock(x, z));
 
+  const sceneryTrees = [];
+  addScenery(scene, {
+    cover: addCover, coverCollider: addCoverCollider, pillar: addPillar, floor: addFlagstone, trees: sceneryTrees,
+  }, { arena: ARENA, grassMat, roofs, ringHalf: RING_HW, wallHalf: halfRT, gateHalf: RING_GHW });
+
   // Respawn points spread over the map; the game picks the one farthest from enemies
   const spawnPoints = [
     [7.5, 7.5], [-7.5, -7.5],
@@ -663,15 +669,18 @@ export function createScene(canvas) {
 
   const colliders = {
     arenaSize: ARENA,
-    trees: [...ringTowers, ...coverPillars, ...decorTrees],
+    trees: [...ringTowers, ...coverPillars, ...decorTrees, ...sceneryTrees],
     platforms: elevPlatforms,
     ramps:     elevRamps,
     boxes:     [...elevBoxes, ...ringWallBoxes, ...coverBoxes, ...parapetBoxes],
     spawnPoints,
   };
 
+  addMeadow(scene, colliders, RING_HW + 4);
+
   // Every stone piece gets world-scale bricks
   scene.traverse((o) => { if (o.isMesh && o.material === stoneMat) fitStoneUVs(o); });
+  [stoneMat, ladderRailMat, ladderRungMat, leafMat].forEach((mat) => mergeStatic(scene, mat));
 
   return { scene, camera, renderer, colliders, stoneMat };
 }

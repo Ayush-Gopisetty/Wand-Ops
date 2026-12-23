@@ -250,6 +250,46 @@ export class UIManager {
     setTimeout(() => el.remove(), 820);
   }
 
+  /** Draws the castle once, from its real colliders, as the minimap's backdrop. Higher ground is lighter. */
+  setMinimapLayout(colliders) {
+    if (!this._minimap) return;
+    const { width, height } = this._minimap;
+    const layer = document.createElement('canvas');
+    layer.width = width;
+    layer.height = height;
+    const ctx = layer.getContext('2d');
+    const pad = 12;
+    const scale = (width - pad * 2) / (colliders.arenaSize * 2);
+    const at = (v) => width / 2 + v * scale;
+    const rect = (r) => ctx.fillRect(at(r.xMin), at(r.zMin), (r.xMax - r.xMin) * scale, (r.zMax - r.zMin) * scale);
+    const stone = (h) => `hsl(215, 14%, ${Math.round(38 + Math.min(1, h / 6) * 34)}%)`;
+
+    ctx.fillStyle = '#2c4a33';
+    ctx.fillRect(pad, pad, width - pad * 2, height - pad * 2);
+    ctx.fillStyle = '#39414d';
+    rect({ xMin: -18, xMax: 18, zMin: -18, zMax: 18 }); // the paved courtyard
+    for (const r of colliders.ramps) {
+      if (r.ladder) continue;
+      const low = r.axis === 'x' ? [at(r.axisStart), 0, at(r.axisEnd), 0] : [0, at(r.axisStart), 0, at(r.axisEnd)];
+      const slope = ctx.createLinearGradient(...low);
+      slope.addColorStop(0, stone(0));
+      slope.addColorStop(1, stone(r.yEnd));
+      ctx.fillStyle = slope;
+      rect(r);
+    }
+    for (const box of [...colliders.boxes].sort((a, b) => a.maxY - b.maxY)) {
+      ctx.fillStyle = stone(box.maxY);
+      rect(box);
+    }
+    for (const tree of colliders.trees) {
+      ctx.fillStyle = tree.maxY === undefined ? '#4f8a52' : stone(tree.maxY);
+      ctx.beginPath();
+      ctx.arc(at(tree.x), at(tree.z), Math.max(1.4, tree.radius * scale), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    this._minimapLayout = layer;
+  }
+
   /** `marker` ({ x, z, radius, color }) draws the control point ring. */
   renderMinimap(players, arenaSize, localRotation = 0, marker = null, pickups = null) {
     if (!this._minimapCtx || !this._minimap) return;
@@ -270,21 +310,11 @@ export class UIManager {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, width, height);
 
+    if (this._minimapLayout) ctx.drawImage(this._minimapLayout, 0, 0);
+
     ctx.strokeStyle = 'rgba(255,255,255,0.18)';
     ctx.lineWidth = 2;
     ctx.strokeRect(pad, pad, mapSize, mapSize);
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(centerX, pad);
-    ctx.lineTo(centerX, height - pad);
-    ctx.moveTo(pad, centerY);
-    ctx.lineTo(width - pad, centerY);
-    ctx.stroke();
-
-    ctx.fillStyle = 'rgba(210, 226, 238, 0.22)';
-    ctx.fillRect(centerX - 14, centerY - 14, 28, 28);
 
     if (marker) {
       ctx.strokeStyle = marker.color;
@@ -331,6 +361,9 @@ export class UIManager {
         ctx.beginPath();
         ctx.arc(px, py, 4.5, 0, Math.PI * 2);
         ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,0.65)'; // keeps dots readable over the castle
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
       }
     }
   }
