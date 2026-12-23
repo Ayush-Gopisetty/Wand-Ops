@@ -2694,6 +2694,42 @@ body.touch-controls.mode-tdm #hud-chat { top: 100px; }
 #ult-meter.is-warning .ult-label { color: #ff8a8a; animation: none; }
 @keyframes ultPulse { from { opacity: 0.7; } to { opacity: 1; } }
 
+/* ── Casting an ultimate: a wash of colour and its name ── */
+#ult-flash { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+#ult-banner {
+  position: absolute;
+  top: 66%;
+  left: 50%;
+  transform: translateX(-50%);
+  opacity: 0;
+  white-space: nowrap;
+  pointer-events: none;
+  font-family: 'Luckiest Guy', var(--font-display);
+  font-size: clamp(26px, 5vw, 46px);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fff;
+  -webkit-text-stroke: 5px var(--ult-edge, #2a0610);
+  paint-order: stroke fill;
+}
+#ult-banner[data-spell="fire"]      { color: #ffb03a; --ult-edge: #5a1404; }
+#ult-banner[data-spell="ice"]       { color: #c9f1ff; --ult-edge: #0e3a5e; }
+#ult-banner[data-spell="lightning"] { color: #fff07a; --ult-edge: #4d3c00; }
+#ult-banner[data-spell="air"]       { color: #e6fcff; --ult-edge: #1b5566; }
+#ult-banner[data-spell="earth"]     { color: #e8c898; --ult-edge: #3d2810; }
+#ult-banner.is-showing { animation: ultBanner 1.1s ease-out; }
+@keyframes ultBanner {
+  0%   { opacity: 0; transform: translateX(-50%) scale(2.1); }
+  12%  { opacity: 1; transform: translateX(-50%) scale(0.94); }
+  20%  { transform: translateX(-50%) scale(1); }
+  70%  { opacity: 1; transform: translateX(-50%) scale(1); }
+  100% { opacity: 0; transform: translateX(-50%) scale(1.06); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #ult-banner.is-showing { animation-name: ultBannerFade; }
+}
+@keyframes ultBannerFade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
+
 /* Help: the Ultimates section spans both columns */
 .lo-help-wide { grid-column: 1 / -1; }
 .lo-help-wide b { color: var(--on-surface); }
