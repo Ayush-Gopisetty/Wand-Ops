@@ -862,6 +862,7 @@ function clearRoomState() {
   teamScores = [0, 0];
   controlPoint = newControlPoint();
   clearPickups();
+  document.getElementById('hud-chat-log')?.replaceChildren(); // old lines never fade out on their own
   clearTimeout(roundTimer);
   roundOver = false;
   ui.showRoundBanner(null);
@@ -1580,13 +1581,30 @@ function setupTopBar() {
     openHudChat();
   });
   // Phones have no Enter or Esc key: tap the prompt to open, tap anywhere else to cancel
-  document.getElementById('hud-chat-hint')?.addEventListener('click', () => {
-    if (controls.isLocked) openHudChat();
-  });
   if (TOUCH_MODE) {
     if (hudInput) hudInput.placeholder = 'Say something…';
+    // One column under the minimap, so kills are listed below the chat instead of on top of it
+    const killFeed = document.getElementById('kill-feed');
+    if (killFeed) document.getElementById('hud-chat')?.append(killFeed);
+
+    const hint = document.getElementById('hud-chat-hint');
+    const open = () => { if (controls.isLocked) openHudChat(); };
+    // Stops the mousedown that would follow, which casts a spell
+    hint?.addEventListener('pointerdown', (e) => e.preventDefault());
+    // Browsers send no click for a tap made while another finger is down, e.g. on the joystick
+    hint?.addEventListener('touchend', (e) => {
+      e.preventDefault(); // no click after this one
+      const { clientX, clientY } = [...e.changedTouches].find((t) => hint.contains(t.target));
+      if (hint.contains(document.elementFromPoint(clientX, clientY))) open();
+    });
+    hint?.addEventListener('click', open); // mouse or trackpad
+
     document.addEventListener('pointerdown', (e) => {
-      if (controls.typing && !e.target.closest?.('#hud-chat')) closeHudChat();
+      if (!controls.typing || e.target.closest?.('#hud-chat-form')) return;
+      // This tap only cancels: it mustn't also press the game button it landed on
+      e.preventDefault();
+      e.stopPropagation();
+      closeHudChat();
     }, { capture: true });
   }
   hudInput?.addEventListener('keydown', (e) => {

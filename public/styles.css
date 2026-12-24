@@ -2537,24 +2537,33 @@ body.touch-controls #minimap-wrap {
 body.touch-controls #minimap-title { display: none; }
 body.touch-controls #minimap { border-radius: 10px; }
 body.touch-controls #fps-counter { top: 134px; left: auto; right: max(10px, env(safe-area-inset-right)); font-size: 11px; padding: 2px 8px; }
-body.touch-controls #kill-feed { top: 142px; left: max(10px, env(safe-area-inset-left)); max-width: 40vw; }
+body.touch-controls #kill-feed { position: static; align-items: flex-start; } /* main.js moves it into #hud-chat */
+body.touch-controls #kill-feed > :nth-child(n+5) { display: none; } /* newest first; more would run into the joystick */
 body.touch-controls .kill-entry { font-size: 11px; }
 body.touch-controls #player-count { top: 10px; right: max(10px, env(safe-area-inset-right)); font-size: 12px; padding: 4px 10px; }
 body.touch-controls #kda-tracker { top: 44px; right: max(10px, env(safe-area-inset-right)); font-size: 12px; padding: 5px 10px; }
 body.touch-controls .tc-scores { top: 82px; }
-/* Thumbs live at the bottom corners, so chat moves up under the pause button and stays short */
+/* Thumbs live at the bottom corners and the middle has to stay clear for aiming and banners, so
+   messages go under the minimap and the prompt sits beside it. No z-index or transform on
+   #hud-chat: either would stop the prompt rising above the touch pad on its own. */
 body.touch-controls #hud-chat {
-  left: 50%;
+  left: max(10px, env(safe-area-inset-left));
   bottom: auto;
-  top: 66px;
-  transform: translateX(-50%);
-  width: min(320px, 46vw);
+  top: 142px;
+  width: min(230px, 40vw); /* stops short of the round banner */
 }
+body.touch-controls #hud-chat-log { max-height: 96px; }
+body.touch-controls :is(#hud-chat-hint, #hud-chat-form) {
+  position: absolute;
+  z-index: 21; /* above the touch pad, so they can be tapped */
+  top: -132px; /* level with the top of the minimap */
+  left: 122px;
+}
+body.touch-controls #hud-chat-form { width: min(320px, 46vw); }
 body.touch-controls #hud-chat-log > :nth-last-child(n+4) { display: none; }
 /* Once it goes quiet only the last message stays, to keep the view clear */
 body.touch-controls #hud-chat:not(.open) .hud-chat-line.faded:not(:last-child) { display: none; }
-body.touch-controls #hud-chat { z-index: 21; } /* above the touch pad, so the prompt can be tapped */
-body.touch-controls #hud-chat-hint { align-self: center; pointer-events: auto; padding: 8px 14px; }
+body.touch-controls #hud-chat-hint { min-height: 40px; pointer-events: auto; padding: 8px 14px; white-space: nowrap; }
 body.touch-controls .hud-chat-hint-keys { display: none; }
 body.touch-controls .hud-chat-hint-touch { display: inline; }
 body.touch-controls #hud-chat-input { font-size: 16px; } /* smaller text makes iPhones zoom the page in */
@@ -2672,10 +2681,9 @@ body.touch-controls .lo-keys-touch { display: grid; }
   body.touch-controls .lo-avatar-wrap { width: auto; }
 }
 
-/* Touch: the team bar sits under the home button and pushes chat down */
+/* Touch: the team bar sits under the home button */
 body.touch-controls #team-score { top: 64px; padding: 3px 10px; gap: 8px; }
 body.touch-controls .ts-value { font-size: 18px; }
-body.touch-controls.mode-tdm #hud-chat { top: 100px; }
 
 /* ── Ultimate meter ── */
 #ult-meter {
