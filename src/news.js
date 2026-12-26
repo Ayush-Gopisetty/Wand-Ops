@@ -2,6 +2,31 @@
 // tag: 'new' (pink) or 'update' (blue).
 export const WIZARD_NEWS = [
   {
+    tag: 'update',
+    title: 'Ultimates, unleashed',
+    body: 'Meteors trail fire and explode, ice spikes burst from the ground, lightning strikes from the sky and the Cyclone is a real funnel. Each one has its own sound, and most shake the screen if you stand too close.',
+  },
+  {
+    tag: 'new',
+    title: 'New places to fight',
+    body: 'Explore ruined chapels and stone circles in the corners of the map, with crates and hay bales for cover. Look up for mountains, forest and a proper sky, and check the minimap: it now shows the real castle.',
+  },
+  {
+    tag: 'update',
+    title: 'Spells hit harder',
+    body: 'Spells now burst with sparks and a shockwave when they land, and big hits show bigger damage numbers. Get hit and your view jolts away from the attacker, without spoiling your aim.',
+  },
+  {
+    tag: 'update',
+    title: 'Chat is always in reach',
+    body: 'The chat prompt now stays on screen in every match: press Enter, or tap it on your phone. Recent messages stay up too, so you never miss a challenge.',
+  },
+  {
+    tag: 'update',
+    title: 'Smoother matches',
+    body: 'Changing modes always takes you to the right room, spells no longer slip through stairs or the ground, and everyone starts each team round on full health.',
+  },
+  {
     tag: 'new',
     title: 'Control point',
     body: 'A third mode under Play: capture the glowing ring in the courtyard, then keep a wizard in it with no rivals inside to score a point a second. First team to 100 wins.',
