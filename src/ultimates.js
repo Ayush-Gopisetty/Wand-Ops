@@ -155,6 +155,16 @@ export class UltimateFx {
     }
   }
 
+  /** Drops everything in progress without its `onEnd`, so a meteor left behind never lands. */
+  clear() {
+    for (const { object } of this.effects) {
+      this.scene.remove(object);
+      dispose(object);
+    }
+    this.effects = [];
+    this.light.intensity = 0;
+  }
+
   // ── Building blocks ────────────────────────────────────────────────────────
 
   _flashLight(at, color, intensity, life) {

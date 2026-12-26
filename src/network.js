@@ -43,6 +43,8 @@ const EVENT_LIMITS = {
 };
 const TOTAL_LIMIT = [100, 140]; // all event types combined, per sender
 
+const JOIN_TIMEOUT_MS = 10000; // no room by then: play solo
+
 export class NetworkManager {
   constructor(callbacks, roomName, maxPlayers = 8) {
     this.callbacks       = callbacks;
@@ -51,7 +53,9 @@ export class NetworkManager {
     this.client          = null;
     this.localActorNr    = -1;
     this.connected       = false;
-    this._joiningRoom    = false;
+    this._requestedRoom  = null;  // the room we've asked Photon for, until it answers
+    this._failed         = false; // gave up on multiplayer; solo play is running
+    this._joinTimer      = null;
     this._buckets        = new Map();
     this._warned         = new Set();
   }
@@ -105,45 +109,51 @@ export class NetworkManager {
     console.log('[Network] App ID loaded:', APP_ID.slice(0, 8) + '…');
     console.log('[Network] Connecting to region:', REGION);
     Photon.PhotonPeer.setWebSocketImpl(WebSocket);
+    this._startJoinTimer();
+    this._openClient();
+  }
+
+  /** Opens a connection from scratch, dropping any earlier one. */
+  _openClient() {
+    if (this.client) {
+      // A connection that hung or died can still report in much later; nobody should be listening
+      const nothing = () => {};
+      Object.assign(this.client, {
+        onStateChange: nothing, onJoinRoom: nothing, onActorJoin: nothing, onActorLeave: nothing,
+        onEvent: nothing, onError: nothing, onOperationResponse: nothing,
+      });
+      this.client.disconnect();
+    }
+    this._requestedRoom = null;
 
     const LBC  = Photon.LoadBalancing.LoadBalancingClient;
     const PROT = Photon.ConnectionProtocol;
 
     this.client = new LBC(PROT.Wss, APP_ID, APP_VERSION);
 
-    // Connection timeout — fall back to offline if Photon doesn't respond
-    const timeout = setTimeout(() => {
-      if (!this.connected) {
-        console.warn('[Network] Connection timed out — falling back to offline mode.');
-        this.callbacks.onConnectionFailed('Connection timed out');
-      }
-    }, 10000);
+    this.client.autoJoinLobby = false; // the lobby only lists rooms, and we ask for ours by name
 
     // ── State changes ─────────────────────────────────────────────────────
     this.client.onStateChange = (state) => {
       console.log('[Network] State:', state);
-      const S = LBC.State;
-      const isConnectedToMaster = S ? state === S.ConnectedToMaster : state === 4;
-      const isJoinedLobby       = S ? state === S.JoinedLobby       : state === 5;
-
-      if (isConnectedToMaster) {
-        this._joinRoom();
-      } else if (isJoinedLobby && this._joiningRoom && !this.connected) {
-        // createRoom failed (room already exists) — join it instead
-        console.log(`[Network] Room exists — joining ${this.roomName}…`);
-        this.client.joinRoom(this.roomName);
-      }
-    };
-
-    this.client.onConnectedToMaster = () => {
-      console.log('[Network] Connected to master — joining room…');
       this._joinRoom();
     };
 
     // ── Room events ───────────────────────────────────────────────────────
     this.client.onJoinRoom = () => {
+      const joined = this._requestedRoom;
+      this._requestedRoom = null;
+      if (joined !== this.roomName) {
+        // The mode was changed while this join was on its way: carry on to the right room
+        this.client.leaveRoom();
+        return;
+      }
       console.log('[Network] Joined room — multiplayer active.');
-      clearTimeout(timeout);
+      clearTimeout(this._joinTimer);
+      if (this._failed) {
+        this._failed = false;
+        this.callbacks.onSoloEnd();
+      }
       this.localActorNr = this.client.myActor().actorNr;
       this.connected    = true;
 
@@ -192,45 +202,59 @@ export class NetworkManager {
     };
 
     this.client.onError = (code, msg) => {
-      clearTimeout(timeout);
       console.error('[Photon error]', code, msg);
-      this.callbacks.onConnectionFailed(`Photon error ${code}`);
+      this._requestedRoom = null;
+      this._fail(`Photon error ${code}`);
+    };
+
+    // Photon reports a refused join (the room is full, say) here
+    this.client.onOperationResponse = (errCode, errMsg, code) => {
+      if (!errCode || code !== Photon.LoadBalancing.Constants.OperationCode.JoinGame) return;
+      console.warn('[Network] Join refused:', errCode, errMsg);
+      const wanted = this._requestedRoom === this.roomName;
+      this._requestedRoom = null;
+      if (wanted) this._fail(`Room unavailable (${errCode})`);
+      else this._openClient(); // the mode was changed meanwhile: try the new room
     };
 
     this.client.connectToRegionMaster(REGION);
   }
 
   // ── Internal ────────────────────────────────────────────────────────────────
+  /** Asks for the current room once Photon is ready for it; does nothing if it isn't, or if we've already asked. */
   _joinRoom() {
-    if (this._joiningRoom || !this.client) return;
-    this._joiningRoom = true;
-    let retried = false;
+    const { State } = Photon.LoadBalancing.LoadBalancingClient;
+    const state = this.client.state();
+    if (this.connected || this._requestedRoom || (state !== State.ConnectedToMaster && state !== State.JoinedLobby)) return;
+    console.log(`[Network] Joining room ${this.roomName}…`);
+    this._requestedRoom = this.roomName;
+    this.client.joinRoom(this.roomName, { createIfNotExists: true }, { maxPlayers: this.maxPlayers });
+  }
 
-    this.client.onJoinRoomFailed = (code, msg) => {
-      console.log('[Network] Room op failed:', code, msg, '— retried:', retried);
-      if (!retried) {
-        retried = true;
-        // createRoom failed (room already exists) — join it instead
-        this.client.joinRoom(this.roomName);
-      } else {
-        this.callbacks.onConnectionFailed(`Room unavailable (${code})`);
-      }
-    };
+  _startJoinTimer() {
+    clearTimeout(this._joinTimer);
+    this._joinTimer = setTimeout(() => this._fail('Connection timed out'), JOIN_TIMEOUT_MS);
+  }
 
-    // Always try createRoom first; if room already exists onJoinRoomFailed → joinRoom
-    console.log(`[Network] Creating/joining room ${this.roomName}…`);
-    this.client.createRoom(this.roomName, { maxPlayers: this.maxPlayers });
+  /** Falls back to solo play. After a timeout the join may still get through, which ends solo play again. */
+  _fail(reason) {
+    clearTimeout(this._joinTimer);
+    if (this._failed) return;
+    this._failed = true;
+    this.connected = false;
+    this.callbacks.onConnectionFailed(reason);
   }
 
   /** Leaves the current room for another (a different game mode); onConnected fires again once inside. */
   switchRoom(roomName, maxPlayers = 8) {
     this.roomName = roomName;
     this.maxPlayers = maxPlayers;
-    if (!this.connected) return; // still connecting: the join picks up the new name
+    const wasConnected = this.connected;
     this.connected = false;
     this._buckets.clear();
     this._warned.clear();
     if (!this.client) {
+      if (!wasConnected) return; // already starting: onConnected is on its way
       // Offline: there's no room to leave, so just start over
       setTimeout(() => {
         this.connected = true;
@@ -238,9 +262,13 @@ export class NetworkManager {
       }, 0);
       return;
     }
-    // Back on the master server, onStateChange joins the new room
-    this._joiningRoom = false;
-    this.client.leaveRoom();
+    const hadFailed = this._failed;
+    this._failed = false;
+    this._startJoinTimer();
+    // Leaving reconnects to the master server, and onStateChange joins the new room from there
+    if (wasConnected) this.client.leaveRoom();
+    else if (hadFailed) this._openClient();
+    // Otherwise a join is already under way: it picks up the new name, or onJoinRoom corrects it
   }
 
   // ── Public send helpers ─────────────────────────────────────────────────────

@@ -525,13 +525,18 @@ export class Player {
   }
 
   respawn(spawnPoint = null) {
-    this.health = 100;
+    this.restore();
     if (spawnPoint) {
       this.position.set(spawnPoint[0], 0.75, spawnPoint[1]);
     } else {
       this.position.set((Math.random() - 0.5) * 24, 0.75, (Math.random() - 0.5) * 24);
     }
     this.velocity.set(0, 0, 0);
+  }
+
+  /** Full health and no spell effects, without moving. */
+  restore() {
+    this.health = 100;
     this.hitFlashTimer = 0;
     this.burnTimer = 0;
     this.slowTimer = 0;
