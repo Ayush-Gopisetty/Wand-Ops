@@ -475,7 +475,13 @@ function resetRound() {
     playerVelocityY = 0;
     ui.setHealth(localPlayer.health);
   }
-  bots.forEach((bot) => { if (bot.ai) bot.player.respawn(pickSpawnPoint(bot.player)); });
+  // Players and bots run by someone else get their position from there, but we judge our own hits on
+  // our copy of their health: left low, the first hit of the round would count as a kill
+  remotePlayers.forEach((player) => player.restore());
+  bots.forEach((bot) => {
+    if (bot.ai) bot.player.respawn(pickSpawnPoint(bot.player));
+    else bot.player.restore();
+  });
   refreshScoreboard();
   updateLocalKDA();
   updateTeamHud();
@@ -867,6 +873,8 @@ function clearRoomState() {
   roundOver = false;
   ui.showRoundBanner(null);
   fireballs.clear();
+  ultFx.clear();
+  colliders.boxes = colliders.boxes.filter((box) => !box.stoneWall);
   localActorId = -1;
   refreshScoreboard();
   updateTeamHud();
@@ -877,8 +885,8 @@ function setGameMode(mode) {
   if (!(mode in GAME_MODES) || mode === gameMode || controls.isLocked) return;
   gameMode = mode;
   try { localStorage.setItem(MODE_KEY, mode); } catch { /* private mode: just don't remember it */ }
-  renderModeToggle();
   clearRoomState();
+  renderModeToggle();
   network.switchRoom(GAME_MODES[mode].room, GAME_MODES[mode].maxPlayers);
 }
 
@@ -2243,8 +2251,6 @@ function init() {
   // Phone GPUs drive very dense screens; 1.5x keeps it sharp without halving the frame rate
   if (TOUCH_MODE) renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   scene.add(camera);
-  // Three.js layers filter lights too, so the wand pass needs the scene's lights
-  scene.traverse((obj) => { if (obj.isLight) obj.layers.enable(FIRST_PERSON_LAYER); });
   settings = loadSettings();
   camera.fov = settings.fov;
   camera.updateProjectionMatrix();
@@ -2280,6 +2286,9 @@ function init() {
     },
     flash: (at, color, alpha) => ui.flashUltimate(color, alpha * ultCloseness(at) * (reducedMotion?.matches ? 0.4 : 1)),
   });
+  // Three.js layers filter lights too, so the wand pass needs the scene's lights, the ultimates' one
+  // included: if the two passes saw different lights, every material would be set up again each frame
+  scene.traverse((obj) => { if (obj.isLight) obj.layers.enable(FIRST_PERSON_LAYER); });
   ultFx.prewarm(renderer, camera);
   toggleAuthModal(false);
   setupFirebaseAuth();
@@ -2605,9 +2614,15 @@ function init() {
       }
     },
 
+    // A slow connection got through after we'd given up and started solo play
+    onSoloEnd() {
+      clearRoomState();
+    },
+
     onConnectionFailed(reason) {
       // Not shown in the lobby any more; keep the reason somewhere for debugging
       console.warn(`Multiplayer unavailable, playing solo: ${reason}`);
+      clearRoomState(); // the connection may have dropped mid-match
       localActorId = 1;
       localPlayer.id = 1;
       playerNames.set(1, localPlayerName);
@@ -3082,6 +3097,7 @@ function stoneWallBox(cx, cz, axis) {
 function addStoneWall(box, floorY) {
   const { height, duration } = ULTIMATES.earth;
   box.maxY = floorY + height;
+  box.stoneWall = true; // lets clearRoomState find it
   const remove = () => {
     const i = colliders.boxes.indexOf(box);
     if (i >= 0) colliders.boxes.splice(i, 1);

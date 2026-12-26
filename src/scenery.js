@@ -391,7 +391,10 @@ export function addScenery(scene, b, { arena, grassMat, roofs, ringHalf, wallHal
 export function mergeStatic(scene, material) {
   const meshes = [];
   scene.traverse((o) => { if (o.isMesh && !o.isInstancedMesh && o.material === material) meshes.push(o); });
-  const geometries = meshes.map((m) => m.geometry.applyMatrix4(m.matrixWorld));
+  const geometries = meshes.map((m) => {
+    m.updateWorldMatrix(true, false); // nothing has been drawn yet, so three.js hasn't worked it out
+    return m.geometry.applyMatrix4(m.matrixWorld);
+  });
   const merged = new THREE.Mesh(mergeGeometries(geometries), material);
   meshes.forEach((m) => scene.remove(m));
   geometries.forEach((g) => g.dispose());
