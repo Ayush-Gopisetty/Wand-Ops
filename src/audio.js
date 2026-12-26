@@ -12,6 +12,7 @@ export class SoundManager {
     this.volume = 0.7;
     this.muted = false;
     this._noise = null;
+    this._dest = null; // where notes go while at() is placing a sound; the master otherwise
     this._nextBeat = 0;
     this.music = new MusicPlayer();
 
@@ -29,7 +30,18 @@ export class SoundManager {
     if (!Ctx) return;
     this.ctx = new Ctx();
     this.master = this.ctx.createGain();
-    this.master.connect(this.ctx.destination);
+    // Holds back only the loudest moments, so a big fight doesn't crackle. Browsers turn a compressor's
+    // output up a little (about 1.7 dB here), so the gain after it turns that back down.
+    const limiter = this.ctx.createDynamicsCompressor();
+    limiter.threshold.value = -3;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.12;
+    const trim = this.ctx.createGain();
+    trim.gain.value = 0.82;
+    this.master.connect(limiter).connect(trim).connect(this.ctx.destination);
+    this.output = trim;
     this._applyGain();
     this.music.start(this.ctx, this.master);
 
@@ -57,6 +69,32 @@ export class SoundManager {
     return this.ctx && this.ctx.state === 'running' && !this.muted && this.volume > 0;
   }
 
+  /**
+   * Plays whatever `play` triggers as if it came from somewhere in the world. `pan` runs from -1 (left)
+   * to 1 (right), `level` turns it down with distance, and `muffle` (0..1) dulls sounds behind you or far off.
+   */
+  at({ level = 1, pan = 0, muffle = 0 }, play) {
+    if (!this._ready || !(level > 0.01)) return;
+    const gain = this.ctx.createGain();
+    gain.gain.value = level;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 18000 * Math.pow(0.12, Math.min(1, muffle));
+    let end = gain.connect(filter);
+    if (this.ctx.createStereoPanner) { // missing on older Safari, where sounds just stay centred
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = Math.min(1, Math.max(-1, pan));
+      end = end.connect(panner);
+    }
+    end.connect(this.master);
+    this._dest = gain;
+    try {
+      play();
+    } finally {
+      this._dest = null;
+    }
+  }
+
   // A single oscillator note with a fast attack and exponential decay, optionally gliding in pitch
   _tone(type, freq, start, duration, peak, endFreq = freq) {
     const t = this.ctx.currentTime + start;
@@ -68,7 +106,7 @@ export class SoundManager {
     gain.gain.setValueAtTime(0.0001, t);
     gain.gain.exponentialRampToValueAtTime(peak, t + 0.006);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
-    osc.connect(gain).connect(this.master);
+    osc.connect(gain).connect(this._dest ?? this.master);
     osc.start(t);
     osc.stop(t + duration + 0.02);
   }
@@ -86,7 +124,7 @@ export class SoundManager {
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(peak, t);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
-    src.connect(filter).connect(gain).connect(this.master);
+    src.connect(filter).connect(gain).connect(this._dest ?? this.master);
     src.start(t, Math.random() * 0.5);
     src.stop(t + duration + 0.02);
   }
@@ -111,6 +149,63 @@ export class SoundManager {
   questReward() {
     if (!this._ready) return;
     [523, 659, 784, 1047].forEach((freq, i) => this._tone('triangle', freq, i * 0.07, i === 3 ? 0.35 : 0.12, 0.14));
+  }
+
+  // ── Casting and moving ─────────────────────────────────────────────────────
+  /** A spell leaving a wand, yours or (through at()) someone else's. */
+  cast(spell = 'fire') {
+    if (!this._ready) return;
+    const v = 0.94 + Math.random() * 0.12; // no two casts quite alike, or rapid fire sounds like a machine
+    switch (spell) {
+      case 'ice': // a glassy flick
+        this._tone('sine', 1250 * v, 0, 0.16, 0.13, 2300 * v);
+        this._tone('triangle', 420 * v, 0, 0.1, 0.13, 210 * v);
+        this._noiseBurst('highpass', 5000, 0, 0.09, 0.09);
+        break;
+      case 'lightning': // a snap
+        this._tone('sawtooth', 1500 * v, 0, 0.09, 0.09, 170 * v);
+        this._tone('sine', 210 * v, 0, 0.08, 0.2, 80 * v);
+        this._noiseBurst('highpass', 3500, 0, 0.06, 0.14);
+        break;
+      case 'air': // a rush of wind
+        this._noiseBurst('bandpass', 500 * v, 0, 0.24, 0.42, 2200 * v);
+        this._tone('sine', 260 * v, 0, 0.12, 0.13, 120 * v);
+        break;
+      case 'earth': // a heavy thump with grit in it
+        this._tone('sine', 150 * v, 0, 0.3, 0.42, 42 * v);
+        this._noiseBurst('lowpass', 900 * v, 0, 0.2, 0.32, 180 * v);
+        break;
+      default: // fire: a whoosh with a punch behind it
+        this._tone('sine', 230 * v, 0, 0.16, 0.26, 70 * v);
+        this._noiseBurst('bandpass', 1500 * v, 0, 0.26, 0.34, 380 * v);
+    }
+  }
+
+  footstep(level = 1) {
+    if (!this._ready) return;
+    const v = 0.85 + Math.random() * 0.3;
+    this._noiseBurst('lowpass', 620 * v, 0, 0.08, 1.1 * level, 240 * v);
+    this._tone('sine', 105 * v, 0, 0.07, 0.3 * level, 60 * v);
+  }
+
+  jump() {
+    if (!this._ready) return;
+    this._noiseBurst('bandpass', 500, 0, 0.15, 0.32, 1100);
+    this._tone('sine', 150, 0, 0.1, 0.1, 240);
+  }
+
+  /** `weight` (0..1) is how hard you came down. */
+  land(weight = 0.5) {
+    if (!this._ready) return;
+    this._noiseBurst('lowpass', 520, 0, 0.12, 0.14 + 0.22 * weight, 160);
+    this._tone('sine', 110, 0, 0.12, 0.1 + 0.2 * weight, 48);
+  }
+
+  /** Back in the match after the death screen. */
+  respawn() {
+    if (!this._ready) return;
+    [392, 587, 784].forEach((freq, i) => this._tone('sine', freq, i * 0.06, 0.32, 0.12));
+    this._noiseBurst('bandpass', 700, 0, 0.35, 0.1, 3000);
   }
 
   // ── Hit confirmation ───────────────────────────────────────────────────────

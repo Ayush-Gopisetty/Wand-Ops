@@ -49,12 +49,14 @@ const SPELL_VFX = {
   earth:     { glow: 0x9a6a30, glowSize: 0.6,  trail: [0x8a6436, 0x5d4126], streak: 0x8a6436, rate: 55, life: 0.5,  drift: 0.35, rise: -1.2 },
 };
 
+export const spellGlow = (spell) => (SPELL_VFX[spell] ?? SPELL_VFX.fire).glow;
+
 const _forward = new THREE.Vector3(0, 0, 1);
 const _color = new THREE.Color();
 const _normal = new THREE.Vector3();
 const _probe = new THREE.Vector3();
 
-function makeGlowTexture() {
+export function makeGlowTexture() {
   const size = 64;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;

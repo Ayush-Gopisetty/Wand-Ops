@@ -84,6 +84,11 @@ export class Controls {
     this._dy += dy;
   }
 
+  /** Queues one cast, as a click does. */
+  pressCast() {
+    this._click = true;
+  }
+
   /** Queues a jump, as Space does. */
   pressJump() {
     this._jump = true;
@@ -120,9 +125,9 @@ export class Controls {
     return { dx, dy };
   }
 
-  /** Returns true if a left-click happened since last call, then resets. */
+  /** Returns true if a cast was pressed since last call, then resets. A held cast button is `fireHeld`. */
   consumeClick() {
-    const v = this._click || this.fireHeld;
+    const v = this._click;
     this._click = false;
     return v;
   }
