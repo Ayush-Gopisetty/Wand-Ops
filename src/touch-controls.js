@@ -75,6 +75,7 @@ export function attachTouchControls(controls, { onScores, onPause }) {
     if (btn === 'cast') {
       castId = e.pointerId;
       controls.fireHeld = true;
+      controls.pressCast(); // so a quick or slightly early tap still counts
       castBtn.classList.add('is-held');
       lookTouches.set(e.pointerId, point);
     } else if (btn === 'jump') {

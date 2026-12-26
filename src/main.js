@@ -16,7 +16,7 @@ import {
   getSkinConfig,
 } from './player.js';
 import { Controls } from './controls.js';
-import { FireballManager, SPELL_CONFIG, castCooldown } from './fireball.js';
+import { FireballManager, SPELL_CONFIG, castCooldown, makeGlowTexture, spellGlow } from './fireball.js';
 import { ULTIMATES, ULT_CHARGE, ULT_MAX_DAMAGE, UltimateFx } from './ultimates.js';
 import { NetworkManager } from './network.js';
 import { UIManager, SPELL_LABELS } from './ui.js';
@@ -79,6 +79,7 @@ const LIFETIME_FLUSH_DELAY_MS = 2000; // batch stat changes into one write
 const LIFETIME_RETRY_MAX_MS = 60000;
 const PROFILE_SAVE_DELAY_MS = 3000; // quest progress ticks on every hit; save it once things settle
 const EYE_HEIGHT = 1.5;
+const INPUT_BUFFER = 0.18; // seconds a click or jump pressed slightly too early is remembered for
 const JUMP_VELOCITY = 8;
 const GRAVITY = 22;
 // Seconds a defeated human spends on the death screen before re-entering play
@@ -188,6 +189,8 @@ const playerSkins = new Map();
 let cameraYaw = 0;
 let cameraPitch = 0;
 let shootTimer = 0;
+let castBuffer = 0; // counts down from INPUT_BUFFER after a click, so an early one casts when the wand is ready
+let jumpBuffer = 0;
 let netTimer = 0;
 let localActorId = -1;
 let aimBlend = 0;
@@ -235,6 +238,23 @@ const SHAKE_FADE = 1.7;      // shake strength lost per second
 let viewShake = 0;           // 0..1
 let ultPunch = 0;            // 1 as you cast your own ultimate, easing to 0: widens the view, raises the wand
 const ULT_PUNCH_FOV = 13;
+
+// Each ordinary cast shoves the wand back and lights its tip; heavier spells kick harder
+const CAST_KICK = { fire: 0.85, ice: 0.8, lightning: 0.6, air: 0.8, earth: 1.4 };
+const CAST_KICK_RECOVER = 11; // 1/s; settled again before the fastest wand's next cast
+let castKick = 0;             // the spell's kick as it leaves the wand, easing to 0
+let wandFlash = null;         // glow at the wand's tip
+
+// How far off you can hear things (metres), and how far a wizard walks between footsteps
+const CAST_HEAR_RANGE = 48;
+const STEP_HEAR_RANGE = 20;
+const STRIDE = 2.5;
+const LAND_SPEED_MIN = 5;     // softer landings than this (a stair, a kerb) make no thud
+const LAND_SPEED_MAX = 16;
+const _toSound = new THREE.Vector3();
+const _hearAxis = new THREE.Vector3();
+let walked = 0;               // since your own last footstep
+
 const _knockbackVel = new THREE.Vector3();
 const _stepDelta = new THREE.Vector3();
 const _wandBasePos = new THREE.Vector3(0.3, -0.34, -0.64);
@@ -2083,8 +2103,54 @@ function ultCloseness(at) {
   return Math.max(0, 1 - Math.hypot(at.x - p.x, at.y - p.y, at.z - p.z) / ULT_FEEL_RANGE);
 }
 
+/**
+ * How something at `at` sounds from where the camera is: quieter with distance, panned to its side, and
+ * duller from behind. Null when it's out of `range` or you're not in the match.
+ */
+function hearFrom(at, range) {
+  if (!controls.isLocked) return null;
+  const dist = _toSound.subVectors(at, camera.position).length();
+  if (!(dist < range)) return null; // also turns away positions that aren't numbers
+  // Right next to you a sound has no clear side
+  const sideness = Math.min(1, dist / 3) / (dist || 1);
+  const pan = _toSound.dot(_hearAxis.setFromMatrixColumn(camera.matrixWorld, 0)) * sideness;
+  const behind = Math.max(0, _toSound.dot(_hearAxis.setFromMatrixColumn(camera.matrixWorld, 2)) * sideness);
+  return { level: (1 - dist / range) ** 1.4, pan: pan * 0.9, muffle: 0.45 * behind + 0.45 * (dist / range) };
+}
+
+/** Someone else's spell leaving their wand. */
+function hearCast(at, spell) {
+  const heard = hearFrom(at, CAST_HEAR_RANGE);
+  if (heard) sound.at(heard, () => sound.cast(spell));
+}
+
+/** The thump of being hit, from the side it came from. */
+function hearHurt(damage, attackerId) {
+  const attacker = getCombatTarget(attackerId);
+  const heard = attacker && hearFrom(attacker.position, Infinity);
+  if (heard) sound.at({ level: 1, pan: heard.pan }, () => sound.hurt(damage));
+  else sound.hurt(damage);
+}
+
+/** Footsteps of another wizard, worked out from how far they've moved. */
+function hearSteps(id, player) {
+  const p = player.position;
+  const from = player.stepFrom ??= { x: p.x, z: p.z, walked: 0 };
+  const moved = Math.hypot(p.x - from.x, p.z - from.z);
+  from.x = p.x;
+  from.z = p.z;
+  if (player.isRespawning || moved > 2) from.walked = 0; // moved to a spawn point, not walking
+  else from.walked += moved;
+  if (from.walked < STRIDE) return;
+  from.walked = 0;
+  const heard = hearFrom(p, STEP_HEAR_RANGE);
+  if (!heard || p.y - getGroundY(p.x, p.z, p.y) > 0.3) return; // in the air
+  if (!isEnemy(localActorId, id)) heard.level *= 0.4; // teammates shouldn't cover the steps that matter
+  sound.at(heard, () => sound.footstep());
+}
+
 function resetViewKick() {
-  viewShake = ultPunch = 0;
+  viewShake = ultPunch = castKick = 0;
   viewKick.roll = viewKick.nod = viewKick.targetRoll = viewKick.targetNod = 0;
 }
 
@@ -2108,6 +2174,7 @@ function applyViewKick(delta) {
     viewShake = Math.max(0, viewShake - SHAKE_FADE * delta);
   }
   ultPunch = ultPunch < 0.005 ? 0 : ultPunch * Math.exp(-5 * delta);
+  castKick = castKick < 0.005 ? 0 : castKick * Math.exp(-CAST_KICK_RECOVER * delta);
 }
 
 function refreshUltUi() {
@@ -2204,7 +2271,7 @@ function handleBotHit(botId, targetId, damage, spell, dir, fromUlt = false) {
     const dead = localPlayer.takeDamage(damage);
     charge(damage * ULT_CHARGE.perDamage);
     if (spell === 'air' && dir) _knockbackVel.set(dir.x, 0, dir.z).normalize().multiplyScalar(30);
-    sound.hurt(damage);
+    hearHurt(damage, botId);
     ui.addDamageNumber(damage, 'taken');
     queueLifetimeStats({ damage_taken: damage });
     addUltCharge(damage * ULT_CHARGE.perDamageTaken);
@@ -2280,7 +2347,12 @@ function init() {
   fireballs = new FireballManager(scene);
   ultFx = new UltimateFx(scene, stoneMat, fireballs.particles, {
     // Far-off ultimates still carry, just quieter
-    sound: (kind, at) => sound.ultimate(kind, 0.3 + 0.7 * ultCloseness(at)),
+    sound: (kind, at) => {
+      const play = () => sound.ultimate(kind, 0.3 + 0.7 * ultCloseness(at));
+      const heard = hearFrom(at, Infinity);
+      if (heard) sound.at({ level: 1, pan: heard.pan }, play);
+      else play();
+    },
     shake: (at, strength) => {
       if (!reducedMotion?.matches) viewShake = Math.max(viewShake, strength * ultCloseness(at));
     },
@@ -2354,6 +2426,11 @@ function init() {
   firstPersonWand = createFirstPersonWand();
   // On a phone's narrow landscape view the wand would fill a big chunk of the screen
   if (TOUCH_MODE) firstPersonWand.scale.multiplyScalar(0.8);
+  // Always drawn, just see-through between casts, so the first cast doesn't stop to set it up
+  wandFlash = new THREE.Sprite(new THREE.SpriteMaterial({ map: makeGlowTexture(), transparent: true, opacity: 0, depthWrite: false, depthTest: false }));
+  wandFlash.position.z = -0.92;
+  wandFlash.layers.set(FIRST_PERSON_LAYER);
+  firstPersonWand.add(wandFlash);
   camera.add(firstPersonWand);
   applyFirstPersonWandSkin(firstPersonWand, localSkinId);
   applyHomepageSkinPreview(localSkinId);
@@ -2481,6 +2558,7 @@ function init() {
       const pos = new THREE.Vector3(data.px, data.py, data.pz);
       const dir = new THREE.Vector3(data.dx, data.dy, data.dz);
       fireballs.spawn(pos, dir, isBotId(data.o) ? data.o : actorNr, data.sp || 'fire');
+      hearCast(pos, data.sp || 'fire');
     },
 
     onKill(sender, { killerId, victimId }) {
@@ -2645,7 +2723,7 @@ function init() {
         // A hit already in flight when we went down shouldn't kill us twice
         if (localPlayer.isRespawning) return;
         const dead = localPlayer.takeDamage(damage);
-        sound.hurt(damage);
+        hearHurt(damage, isBotId(data.by) ? data.by : actorNr);
         ui.addDamageNumber(damage, 'taken');
         queueLifetimeStats({ damage_taken: damage });
         addUltCharge(damage * ULT_CHARGE.perDamageTaken);
@@ -2869,6 +2947,7 @@ function updateLocalPlayer(delta) {
     controls.consumeClick();
     controls.consumeJump();
     controls.consumeUlt();
+    castBuffer = jumpBuffer = 0;
     return;
   }
 
@@ -2897,19 +2976,36 @@ function updateLocalPlayer(delta) {
     _stepDelta.addScaledVector(_knockbackVel, delta);
     _knockbackVel.multiplyScalar(Math.max(0, 1 - delta * 7));
   }
+  const fromX = localPlayer.position.x;
+  const fromZ = localPlayer.position.z;
   moveWithCollisions(localPlayer.position, _stepDelta, colliders);
 
-  if (controls.consumeJump() && isGrounded && localPlayer.groundedTimer <= 0 && localPlayer.freezeTimer <= 0) {
+  // Pressing jump just before you land still jumps, as you touch down
+  jumpBuffer = controls.consumeJump() ? INPUT_BUFFER : Math.max(0, jumpBuffer - delta);
+  if (jumpBuffer > 0 && isGrounded && localPlayer.groundedTimer <= 0 && localPlayer.freezeTimer <= 0) {
+    jumpBuffer = 0;
     playerVelocityY = JUMP_VELOCITY;
     isGrounded = false;
+    sound.jump();
   }
   playerVelocityY -= GRAVITY * delta;
   localPlayer.position.y += playerVelocityY * delta;
   const groundY = getGroundY(localPlayer.position.x, localPlayer.position.z, localPlayer.position.y);
   if (localPlayer.position.y <= groundY) {
+    const fallSpeed = -playerVelocityY;
     localPlayer.position.y = groundY;
     playerVelocityY = 0;
     isGrounded = true;
+    if (fallSpeed > LAND_SPEED_MIN) {
+      sound.land(clamp((fallSpeed - LAND_SPEED_MIN) / (LAND_SPEED_MAX - LAND_SPEED_MIN), 0, 1));
+      walked = 0;
+    }
+    // Measured from where you really got to, so walking into a wall is silent
+    if (_moveDir.lengthSq() > 0) walked += Math.hypot(localPlayer.position.x - fromX, localPlayer.position.z - fromZ);
+    if (walked >= STRIDE) {
+      walked = 0;
+      sound.footstep(0.3);
+    }
   }
 
   ui.setEffect(
@@ -2922,7 +3018,9 @@ function updateLocalPlayer(delta) {
   );
 
   shootTimer -= delta;
-  if (controls.consumeClick() && shootTimer <= 0 && localPlayer.silenceTimer <= 0) {
+  castBuffer = controls.consumeClick() ? INPUT_BUFFER : Math.max(0, castBuffer - delta);
+  if ((controls.fireHeld || castBuffer > 0) && shootTimer <= 0 && localPlayer.silenceTimer <= 0) {
+    castBuffer = 0;
     shootTimer = castCooldown(selectedSpell);
     castFireball();
   }
@@ -2965,14 +3063,17 @@ function updateWorld(delta) {
     if (bot.ult >= 1 && target) updateBotUlt(id, bot, target, delta);
     if (!botShot) return;
     fireballs.spawn(botShot.position, botShot.direction, id, botShot.spell);
+    hearCast(botShot.position, botShot.spell);
     network.sendFireball(botShot.position, botShot.direction, botShot.spell, id);
   });
 
+  const wasRespawning = localPlayer.isRespawning;
   localPlayer.update(delta);
+  if (wasRespawning && !localPlayer.isRespawning && controls.isLocked) sound.respawn();
   ui.updateDeathScreen(localPlayer.respawnTimer);
   ultFx.update(delta);
-  bots.forEach((bot) => bot.player.update(delta));
-  remotePlayers.forEach((p) => p.update(delta));
+  bots.forEach((bot, id) => { bot.player.update(delta); hearSteps(id, bot.player); });
+  remotePlayers.forEach((p, id) => { p.update(delta); hearSteps(id, p); });
 
   fireballs.viewerId = localActorId;
   fireballs.update(delta, getCombatTargets(), getSimulatedOwners(), (ownerId, targetId, damage, spell, dir) => {
@@ -3290,6 +3391,8 @@ function castFireball() {
 
   fireballs.spawn(spawnPos, _forward.clone(), localActorId, selectedSpell);
   network.sendFireball(spawnPos, _forward, selectedSpell);
+  sound.cast(selectedSpell);
+  castKick = CAST_KICK[selectedSpell] ?? 1;
   queueLifetimeStats({ spells_cast: 1 });
   progressDailyQuests('spells_cast', 1);
 }
@@ -3436,6 +3539,16 @@ function updateCamera(delta = 0) {
     firstPersonWand.position.y += 0.1 * ultPunch;
     firstPersonWand.position.z -= 0.14 * ultPunch;
     firstPersonWand.rotation.x += 0.35 * ultPunch;
+    // Ordinary casts kick it back and up, much less down the scope so your aim stays readable
+    const recoil = castKick * (1 - 0.75 * aimBlend) * (reducedMotion?.matches ? 0.35 : 1);
+    firstPersonWand.position.z += 0.11 * recoil;
+    firstPersonWand.position.y += 0.02 * recoil;
+    firstPersonWand.rotation.x += 0.2 * recoil;
+    firstPersonWand.rotation.z += 0.07 * recoil;
+    const glow = Math.min(1, castKick * 1.6);
+    if (glow > 0) wandFlash.material.color.setHex(spellGlow(selectedSpell));
+    wandFlash.material.opacity = glow;
+    wandFlash.scale.setScalar((0.3 + 0.4 * glow) * (1 - 0.6 * aimBlend));
   }
 
   camera.fov = THREE.MathUtils.lerp(settings.fov + ULT_PUNCH_FOV * ultPunch, ADS_FOV, aimBlend);
